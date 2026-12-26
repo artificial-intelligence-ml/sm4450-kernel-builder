@@ -11,9 +11,12 @@ build_user = "builder"
 build_host = "github-actions"
 
 [toolchains]
-llvm_major = 24
-llvm_script_url = "https://apt.llvm.org/llvm.sh"
-aosp_url = "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel/clang-r639965.tar.gz"
+llvm_major = "auto"
+llvm_repo_base = "https://apt.llvm.org"
+llvm_key_url = "https://apt.llvm.org/llvm-snapshot.gpg.key"
+aosp_revision = "auto"
+aosp_repo = "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86"
+aosp_branch = "main-kernel"
 antman_url = "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
 custom_url = ""
 

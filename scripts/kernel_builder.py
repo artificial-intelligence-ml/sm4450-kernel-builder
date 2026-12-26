@@ -28,18 +28,24 @@ from fixes import FixError, FixesConfig, FixManager
 
 @dataclass(frozen=True)
 class ToolchainConfig:
-    llvm_major: int
-    llvm_script_url: str
-    aosp_url: str
+    llvm_major: str
+    llvm_repo_base: str
+    llvm_key_url: str
+    aosp_revision: str
+    aosp_repo: str
+    aosp_branch: str
     antman_url: str
     custom_url: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ToolchainConfig:
         return cls(
-            llvm_major=int(data["llvm_major"]),
-            llvm_script_url=str(data["llvm_script_url"]),
-            aosp_url=str(data["aosp_url"]),
+            llvm_major=str(data.get("llvm_major", "auto")).strip().lower(),
+            llvm_repo_base=str(data["llvm_repo_base"]).rstrip("/"),
+            llvm_key_url=str(data["llvm_key_url"]),
+            aosp_revision=str(data.get("aosp_revision", "auto")).strip(),
+            aosp_repo=str(data["aosp_repo"]).rstrip("/"),
+            aosp_branch=str(data.get("aosp_branch", "main-kernel")).strip(),
             antman_url=str(data["antman_url"]),
             custom_url=str(data.get("custom_url", "")),
         )
@@ -545,7 +551,6 @@ class KernelBuilder:
                 "libdw-dev", "gh", "bc", "bison", "flex", "libssl-dev",
                 "libelf-dev", "cmake", "zlib1g-dev", "cpio",
                 "python3", "gawk", "wget", "curl", "patch",
-                "lsb-release", "gnupg", "software-properties-common",
                 "ca-certificates", "xz-utils", "zstd",
             ])
 
@@ -594,17 +599,54 @@ class KernelBuilder:
                 return cand.parent
         raise BuildError(f"Could not locate bin/clang inside {root}")
 
+    @staticmethod
+    def _ubuntu_codename() -> str:
+        text = Path("/etc/os-release").read_text(encoding="utf-8")
+        m = re.search(r'^VERSION_CODENAME="?([a-z0-9_-]+)"?$', text, re.M)
+        if not m:
+            raise BuildError("Could not detect VERSION_CODENAME from /etc/os-release")
+        return m.group(1)
+
     def _setup_llvm_dev(self) -> Path:
-        ver = str(self.cfg.toolchains.llvm_major)
-        self.runner.log(f"[*] Installing fresh LLVM {ver} Nightly from apt.llvm.org...")
-        llvm_sh = self.work / "llvm.sh"
+        codename = self._ubuntu_codename()
+        pinned = self.cfg.toolchains.llvm_major
+        suite = f"llvm-toolchain-{codename}" if pinned == "auto" else f"llvm-toolchain-{codename}-{pinned}"
+        key_path = "/etc/apt/keyrings/apt.llvm.org.asc"
+
+        self.runner.log(f"[*] Configuring apt.llvm.org ({suite})...")
+        self.runner.run(["sudo", "mkdir", "-p", "/etc/apt/keyrings"], quiet=True)
         self.runner.run(
-            ["curl", "-fsSL", self.cfg.toolchains.llvm_script_url, "-o", str(llvm_sh)],
+            ["sudo", "curl", "-fsSL", self.cfg.toolchains.llvm_key_url, "-o", key_path],
             retries=3,
             quiet=True,
         )
-        llvm_sh.chmod(0o755)
-        self.runner.run(["sudo", "-E", str(llvm_sh), ver], retries=2, quiet=True)
+
+        sources_entry = (
+            f"Types: deb\n"
+            f"URIs: {self.cfg.toolchains.llvm_repo_base}/{codename}/\n"
+            f"Suites: {suite}\n"
+            f"Components: main\n"
+            f"Signed-By: {key_path}\n"
+        )
+        subprocess.run(
+            ["sudo", "tee", "/etc/apt/sources.list.d/llvm-dev.sources"],
+            input=sources_entry,
+            text=True,
+            stdout=subprocess.DEVNULL,
+            check=True,
+        )
+        self.runner.run(["sudo", "-E", "apt-get", "update", "-qq"], retries=3, quiet=True)
+
+        if pinned == "auto":
+            out = self.runner.capture(["apt-cache", "search", "--names-only", r"^clang-[0-9]+$"])
+            versions = [int(m.group(1)) for m in re.finditer(r"^clang-(\d+)\b", out, re.M)]
+            if not versions:
+                raise BuildError("Could not auto-detect LLVM nightly major version")
+            ver = str(max(versions))
+        else:
+            ver = pinned
+
+        self.runner.log(f"[*] Installing LLVM {ver} Nightly (clang-{ver}, lld-{ver}, llvm-{ver})...")
         self.runner.run(
             ["sudo", "-E", "apt-get", "install", "-y", "-qq", f"clang-{ver}", f"lld-{ver}", f"llvm-{ver}"],
             retries=2,
@@ -656,12 +698,40 @@ class KernelBuilder:
         self.runner.log(f"[+] {label} toolchain ready.")
         return bin_dir
 
+    def _resolve_aosp_revision(self) -> str:
+        pinned = self.cfg.toolchains.aosp_revision
+        if pinned.lower() != "auto":
+            return pinned
+        tree_url = f"{self.cfg.toolchains.aosp_repo}/+/refs/heads/{self.cfg.toolchains.aosp_branch}/?format=JSON"
+        res = self.runner.run(["curl", "-fsSL", tree_url], retries=3, quiet=True)
+        payload = res.stdout.lstrip()
+        if payload.startswith(")]}'"):
+            payload = payload.split("\n", 1)[1]
+        data = json.loads(payload)
+        revs: list[tuple[int, str, str]] = []
+        for entry in data.get("entries", []):
+            if entry.get("type") != "tree":
+                continue
+            name = str(entry.get("name", ""))
+            if m := re.fullmatch(r"clang-r(\d+)([a-z]*)", name):
+                revs.append((int(m.group(1)), m.group(2), name))
+        if not revs:
+            raise BuildError("Could not auto-detect latest AOSP clang-r revision")
+        revs.sort(key=lambda item: (item[0], item[1]))
+        return revs[-1][2]
+
+    def _setup_aosp_dev(self) -> Path:
+        rev = self._resolve_aosp_revision()
+        url = f"{self.cfg.toolchains.aosp_repo}/+archive/refs/heads/{self.cfg.toolchains.aosp_branch}/{rev}.tar.gz"
+        self.runner.log(f"[*] Resolved AOSP Clang revision: {rev}")
+        return self._setup_archive_toolchain(url, f"AOSP Clang Dev ({rev})")
+
     def _setup_toolchain(self) -> Path:
         tc = self.opts.toolchain
         if tc == "llvm-dev":
             return self._setup_llvm_dev()
         if tc == "aosp-dev":
-            return self._setup_archive_toolchain(self.cfg.toolchains.aosp_url, "AOSP Clang Dev")
+            return self._setup_aosp_dev()
         if tc == "neutron":
             return self._setup_neutron_clang()
         if tc == "custom-url":
