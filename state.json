@@ -1,0 +1,27 @@
+{
+  "sources": {
+    "finasu": {
+      "branch": "dev",
+      "path": "kernel",
+      "repo": "https://github.com/LyraVoid/FinaSU.git",
+      "sha": "708bf72d7864dbcb3c20ff79f09b756e5ce587eb"
+    },
+    "kernel": {
+      "branch": "17",
+      "repo": "https://github.com/TopexGuy/android_kernel_xiaomi_sm4450",
+      "sha": "6ff3016d37f6b554c33f735f43f1bbc97da36e8d"
+    },
+    "nomount": {
+      "branch": "dev",
+      "path": "kernel/src",
+      "repo": "https://github.com/maxsteeel/nomount.git",
+      "sha": "1f4c0398bc1946fb48cbb37d64f09fda28179b1a"
+    },
+    "susfs": {
+      "branch": "gki-android15-6.6-dev",
+      "repo": "https://gitlab.com/simonpunk/susfs4ksu",
+      "sha": "a4f4189d7841db16fd25264a8909d2c6ce64c972"
+    }
+  },
+  "updated_at": "2026-12-26T15:17:47.481227+00:00"
+}
