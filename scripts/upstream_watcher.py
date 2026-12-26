@@ -158,16 +158,17 @@ def next_version_tag(prefix: str, timezone_name: str, repo: str, tag_mode: str) 
 
     pat = re.compile(rf"^{re.escape(prefix)}(\d+)\.(\d+)(?:-\d{{4}}\.\d{{2}}\.\d{{2}}(?:\.\d+)?)?$")
     versions = [(int(m.group(1)), int(m.group(2))) for t in existing if (m := pat.fullmatch(t))]
-    semver = f"{prefix}{max(versions)[0]}.{max(versions)[1] + 1}" if versions else f"{prefix}1.0"
+    if versions:
+        major, minor = max(versions)
+        semver = f"{prefix}{major}.{minor + 1}"
+    else:
+        semver = f"{prefix}1.0"
     if tag_mode == "auto":
         return semver
     return f"{semver}-{date_str}"
 
 
 def trigger_build(workflow: str, repo: str, ref: str, version: str, watcher_cfg: dict[str, Any]) -> str:
-    def bstr(key: str, default: bool) -> str:
-        return "true" if bool(watcher_cfg.get(key, default)) else "false"
-
     cmd = [
         "gh", "workflow", "run", workflow,
         "--repo", repo,
@@ -177,9 +178,7 @@ def trigger_build(workflow: str, repo: str, ref: str, version: str, watcher_cfg:
         "-f", f"custom_toolchain_url={watcher_cfg.get('custom_toolchain_url', '')}",
         "-f", "dry_run=false",
         "-f", f"lto={watcher_cfg.get('lto', 'full')}",
-        "-f", f"build_ksu={bstr('build_ksu', True)}",
         "-f", f"ksu_hook={watcher_cfg.get('ksu_hook', 'susfs_inline')}",
-        "-f", f"enable_nomount={bstr('enable_nomount', True)}",
     ]
     res = run_cmd(cmd)
     return res.stdout.strip()

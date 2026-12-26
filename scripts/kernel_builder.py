@@ -123,20 +123,12 @@ class ProjectConfig:
 
 @dataclass
 class BuildOptions:
-    variant_name: str
-    ksu_mode: str
-    susfs: bool
     version: str
     toolchain: str
     custom_toolchain_url: str
     dry_run: bool
     lto: str
     ksu_hook: str
-    nomount: bool
-
-    @property
-    def effective_lto(self) -> str:
-        return self.lto
 
     @property
     def needs_full_compile(self) -> bool:
@@ -144,13 +136,10 @@ class BuildOptions:
 
     @property
     def variant_label(self) -> str:
-        parts = ["FinaSU"]
-        if self.susfs:
-            parts.append("SuSFS")
-            if self.ksu_hook == "susfs_inline":
-                parts.append("Inline")
-        if self.nomount:
-            parts.append("NoMount")
+        parts = ["FinaSU", "SuSFS"]
+        if self.ksu_hook == "susfs_inline":
+            parts.append("Inline")
+        parts.append("NoMount")
         return "+".join(parts)
 
     @property
@@ -790,14 +779,12 @@ class KernelBuilder:
                 tasks["toolchain"] = pool.submit(self._setup_toolchain)
                 tasks["pahole"] = pool.submit(self._build_pahole)
 
-                if self.opts.ksu_mode == "ksu":
-                    tasks["finasu"] = pool.submit(
-                        self._clone_repo, self.cfg.finasu_repo, self.finasu_stage, self.state.finasu_branch, False, True
-                    )
-                if self.opts.nomount:
-                    tasks["nomount"] = pool.submit(
-                        self._clone_repo, self.cfg.nomount_repo, self.nomount_dir, self.state.nomount_branch, True
-                    )
+                tasks["finasu"] = pool.submit(
+                    self._clone_repo, self.cfg.finasu_repo, self.finasu_stage, self.state.finasu_branch, False, True
+                )
+                tasks["nomount"] = pool.submit(
+                    self._clone_repo, self.cfg.nomount_repo, self.nomount_dir, self.state.nomount_branch, True
+                )
 
                 if self.opts.needs_full_compile:
                     tasks["ak3"] = pool.submit(self._clone_repo, self.cfg.anykernel_repo, self.ak_dir, None, True)
@@ -877,82 +864,76 @@ class KernelBuilder:
     def integrate_features(self) -> None:
         with self.runner.group("Integrate FinaSU, SuSFS, NoMount & Fixes", self.state.timings, "Patching"):
             kroot = self._kroot()
-            finasu_dest: Path | None = None
-            nomount_dest: Path | None = None
+            driver_dir = kroot / "drivers"
+            symlink_target = "../../FinaSU/kernel" if kroot != self.ksrc else "../FinaSU/kernel"
+            finasu_dest = self.ksrc / "FinaSU"
 
-            if self.opts.ksu_mode == "ksu":
-                driver_dir = kroot / "drivers"
-                symlink_target = "../../FinaSU/kernel" if kroot != self.ksrc else "../FinaSU/kernel"
-                finasu_dest = self.ksrc / "FinaSU"
+            for target in (self.ksrc / "KernelSU", finasu_dest, driver_dir / "kernelsu"):
+                if target.is_symlink() or target.is_file():
+                    target.unlink()
+                elif target.is_dir():
+                    shutil.rmtree(target)
 
-                for target in (self.ksrc / "KernelSU", finasu_dest, driver_dir / "kernelsu"):
-                    if target.is_symlink() or target.is_file():
-                        target.unlink()
-                    elif target.is_dir():
-                        shutil.rmtree(target)
+            for fname in ("Makefile", "Kconfig"):
+                fpath = driver_dir / fname
+                if fpath.exists():
+                    cleaned = [ln for ln in fpath.read_text(encoding="utf-8").splitlines(keepends=True) if "kernelsu" not in ln]
+                    fpath.write_text("".join(cleaned), encoding="utf-8")
 
-                for fname in ("Makefile", "Kconfig"):
-                    fpath = driver_dir / fname
-                    if fpath.exists():
-                        cleaned = [ln for ln in fpath.read_text(encoding="utf-8").splitlines(keepends=True) if "kernelsu" not in ln]
-                        fpath.write_text("".join(cleaned), encoding="utf-8")
+            shutil.move(str(self.finasu_stage), str(finasu_dest))
+            (driver_dir / "kernelsu").symlink_to(symlink_target)
+            self._append_unique_line(driver_dir / "Makefile", "kernelsu/", "obj-$(CONFIG_KSU) += kernelsu/")
+            self._insert_kconfig_source(driver_dir / "Kconfig", 'source "drivers/kernelsu/Kconfig"')
 
-                shutil.move(str(self.finasu_stage), str(finasu_dest))
-                (driver_dir / "kernelsu").symlink_to(symlink_target)
-                self._append_unique_line(driver_dir / "Makefile", "kernelsu/", "obj-$(CONFIG_KSU) += kernelsu/")
-                self._insert_kconfig_source(driver_dir / "Kconfig", 'source "drivers/kernelsu/Kconfig"')
+            try:
+                self.state.finasu_ver = self.runner.capture(["git", "describe", "--tags", "--always"], cwd=finasu_dest)
+            except BuildError:
+                self.state.finasu_ver = self.runner.capture(["git", "rev-parse", "--short", "HEAD"], cwd=finasu_dest)
+            self.runner.log(f"[+] FinaSU integrated ({self.state.finasu_ver} @ {self.state.finasu_branch})")
 
-                try:
-                    self.state.finasu_ver = self.runner.capture(["git", "describe", "--tags", "--always"], cwd=finasu_dest)
-                except BuildError:
-                    self.state.finasu_ver = self.runner.capture(["git", "rev-parse", "--short", "HEAD"], cwd=finasu_dest)
-                self.runner.log(f"[+] FinaSU integrated ({self.state.finasu_ver} @ {self.state.finasu_branch})")
+            patches_dir = self.susfs_dir / "kernel_patches"
+            patch_candidates = sorted(patches_dir.glob("50_add_susfs_in_*.patch"))
+            if not patch_candidates:
+                raise BuildError(f"SuSFS patch not found in {patches_dir}")
+            patch_file = patch_candidates[0]
 
-                if self.opts.susfs:
-                    patches_dir = self.susfs_dir / "kernel_patches"
-                    patch_candidates = sorted(patches_dir.glob("50_add_susfs_in_*.patch"))
-                    if not patch_candidates:
-                        raise BuildError(f"SuSFS patch not found in {patches_dir}")
-                    patch_file = patch_candidates[0]
+            shutil.copytree(patches_dir / "fs", kroot / "fs", dirs_exist_ok=True)
+            shutil.copytree(patches_dir / "include" / "linux", kroot / "include" / "linux", dirs_exist_ok=True)
 
-                    shutil.copytree(patches_dir / "fs", kroot / "fs", dirs_exist_ok=True)
-                    shutil.copytree(patches_dir / "include" / "linux", kroot / "include" / "linux", dirs_exist_ok=True)
+            self.runner.log(f"[*] Applying SuSFS patch ({patch_file.name})...")
+            with patch_file.open("rb") as pfh:
+                res = subprocess.run(
+                    ["patch", "-p1", "--forward", "--fuzz=3"],
+                    cwd=str(kroot),
+                    stdin=pfh,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors="replace",
+                )
+                self.runner.log(res.stdout.rstrip())
+                if res.returncode != 0:
+                    raise BuildError(f"SuSFS patch failed (exit {res.returncode})")
 
-                    self.runner.log(f"[*] Applying SuSFS patch ({patch_file.name})...")
-                    with patch_file.open("rb") as pfh:
-                        res = subprocess.run(
-                            ["patch", "-p1", "--forward", "--fuzz=3"],
-                            cwd=str(kroot),
-                            stdin=pfh,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            errors="replace",
-                        )
-                        self.runner.log(res.stdout.rstrip())
-                        if res.returncode != 0:
-                            raise BuildError(f"SuSFS patch failed (exit {res.returncode})")
+            susfs_h = kroot / "include" / "linux" / "susfs.h"
+            if susfs_h.exists():
+                m = re.search(r'^#define\s+SUSFS_VERSION\s+"([^"]+)"', susfs_h.read_text(encoding="utf-8"), re.M)
+                self.state.susfs_version = m.group(1) if m else "unknown"
+            self.runner.log(f"[+] SuSFS integrated (version: {self.state.susfs_version})")
 
-                    susfs_h = kroot / "include" / "linux" / "susfs.h"
-                    if susfs_h.exists():
-                        m = re.search(r'^#define\s+SUSFS_VERSION\s+"([^"]+)"', susfs_h.read_text(encoding="utf-8"), re.M)
-                        self.state.susfs_version = m.group(1) if m else "unknown"
-                    self.runner.log(f"[+] SuSFS integrated (version: {self.state.susfs_version})")
+            self.fix_mgr.apply_susfs_fixes(kroot, finasu_dest)
 
-                    self.fix_mgr.apply_susfs_fixes(kroot, finasu_dest)
+            nomount_dest = kroot / "fs" / "nomount"
+            shutil.rmtree(nomount_dest, ignore_errors=True)
+            fs_makefile = kroot / "fs" / "Makefile"
+            if fs_makefile.exists():
+                cleaned = [ln for ln in fs_makefile.read_text(encoding="utf-8").splitlines(keepends=True) if "CONFIG_NOMOUNT" not in ln]
+                fs_makefile.write_text("".join(cleaned), encoding="utf-8")
 
-            if self.opts.nomount:
-                nomount_dest = kroot / "fs" / "nomount"
-                shutil.rmtree(nomount_dest, ignore_errors=True)
-                fs_makefile = kroot / "fs" / "Makefile"
-                if fs_makefile.exists():
-                    cleaned = [ln for ln in fs_makefile.read_text(encoding="utf-8").splitlines(keepends=True) if "CONFIG_NOMOUNT" not in ln]
-                    fs_makefile.write_text("".join(cleaned), encoding="utf-8")
-
-                shutil.copytree(self.nomount_dir / "kernel" / "src", nomount_dest, dirs_exist_ok=True)
-                self._insert_kconfig_source(kroot / "fs" / "Kconfig", 'source "fs/nomount/Kconfig"')
-                self._append_unique_line(fs_makefile, "CONFIG_NOMOUNT", "obj-$(CONFIG_NOMOUNT) += nomount/")
-                self.runner.log(f"[+] NoMount integrated ({self.state.nomount_branch})")
+            shutil.copytree(self.nomount_dir / "kernel" / "src", nomount_dest, dirs_exist_ok=True)
+            self._insert_kconfig_source(kroot / "fs" / "Kconfig", 'source "fs/nomount/Kconfig"')
+            self._append_unique_line(fs_makefile, "CONFIG_NOMOUNT", "obj-$(CONFIG_NOMOUNT) += nomount/")
+            self.runner.log(f"[+] NoMount integrated ({self.state.nomount_branch})")
 
             self.fix_mgr.apply_custom_patches(kroot, finasu_dest, nomount_dest)
 
@@ -1009,31 +990,23 @@ class KernelBuilder:
                 merged_cmdline = self._merge_cmdline(self.outdir / ".config")
                 flags.extend(["--set-str", "CONFIG_CMDLINE", merged_cmdline])
 
-            if self.opts.ksu_mode == "ksu":
-                flags.extend([
-                    "-e", "KSU", "-e", "KPROBES", "-e", "KALLSYMS", "-e", "KALLSYMS_ALL",
-                    "-e", "EXT4_FS", "-e", "HEADERS_INSTALL", "-e", "OVERLAY_FS",
-                ])
-                if self.opts.susfs:
-                    flags.extend([
-                        "-e", "KSU_SUSFS", "-e", "THREAD_INFO_IN_TASK",
-                        "-e", "KSU_SUSFS_SUS_MAP", "-e", "KSU_SUSFS_SUS_PATH",
-                        "-e", "KSU_SUSFS_SUS_MOUNT", "-e", "KSU_SUSFS_SUS_KSTAT",
-                        "-e", "KSU_SUSFS_SPOOF_UNAME", "-e", "KSU_SUSFS_ENABLE_LOG",
-                        "-e", "KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS",
-                        "-e", "KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG",
-                        "-e", "KSU_SUSFS_OPEN_REDIRECT",
-                        "-e", "KSU_SUSFS_PRIORITY_UID_FILTER",
-                    ])
-                    if self.opts.ksu_hook == "susfs_inline":
-                        flags.extend(["-d", "KSU_HOOK_TRACEPOINT", "-e", "KSU_HOOK_SUSFS_INLINE"])
-                    else:
-                        flags.extend(["-e", "KSU_HOOK_TRACEPOINT", "-d", "KSU_HOOK_SUSFS_INLINE"])
-                else:
-                    flags.extend(["-e", "KSU_HOOK_TRACEPOINT", "-d", "KSU_HOOK_SUSFS_INLINE"])
-
-            if self.opts.nomount:
-                flags.extend(["-e", "NOMOUNT"])
+            flags.extend([
+                "-e", "KSU", "-e", "KPROBES", "-e", "KALLSYMS", "-e", "KALLSYMS_ALL",
+                "-e", "EXT4_FS", "-e", "HEADERS_INSTALL", "-e", "OVERLAY_FS",
+                "-e", "KSU_SUSFS", "-e", "THREAD_INFO_IN_TASK",
+                "-e", "KSU_SUSFS_SUS_MAP", "-e", "KSU_SUSFS_SUS_PATH",
+                "-e", "KSU_SUSFS_SUS_MOUNT", "-e", "KSU_SUSFS_SUS_KSTAT",
+                "-e", "KSU_SUSFS_SPOOF_UNAME", "-e", "KSU_SUSFS_ENABLE_LOG",
+                "-e", "KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS",
+                "-e", "KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG",
+                "-e", "KSU_SUSFS_OPEN_REDIRECT",
+                "-e", "KSU_SUSFS_PRIORITY_UID_FILTER",
+                "-e", "NOMOUNT",
+            ])
+            if self.opts.ksu_hook == "susfs_inline":
+                flags.extend(["-d", "KSU_HOOK_TRACEPOINT", "-e", "KSU_HOOK_SUSFS_INLINE"])
+            else:
+                flags.extend(["-e", "KSU_HOOK_TRACEPOINT", "-d", "KSU_HOOK_SUSFS_INLINE"])
 
             commit_hash = self.runner.capture(["git", "rev-parse", "--short=12", "HEAD"], cwd=self.ksrc)
             kmi_gen = "8"
@@ -1053,22 +1026,22 @@ class KernelBuilder:
                 "thin": ["-d", "LTO_NONE", "-d", "LTO_CLANG_FULL", "-e", "LTO_CLANG", "-e", "LTO_CLANG_THIN"],
                 "none": ["-e", "LTO_NONE", "-d", "LTO_CLANG", "-d", "LTO_CLANG_FULL", "-d", "LTO_CLANG_THIN"],
             }
-            flags.extend(lto_map[self.opts.effective_lto])
+            flags.extend(lto_map[self.opts.lto])
 
             self.runner.run(["./scripts/config", "--file", str(self.outdir / ".config"), *flags], cwd=self.ksrc, quiet=True)
             self.runner.run(["make", *make_args, "olddefconfig"], cwd=self.ksrc, quiet=True)
 
             cfg_text = (self.outdir / ".config").read_text(encoding="utf-8")
-            required = list(self.cfg.required_configs)
-            if self.opts.ksu_mode == "ksu":
-                required.extend([
-                    "CONFIG_KSU=y", "CONFIG_KPROBES=y", "CONFIG_KALLSYMS_ALL=y",
-                    "CONFIG_EXT4_FS=y", "CONFIG_HEADERS_INSTALL=y",
-                ])
-                if self.opts.susfs:
-                    required.append("CONFIG_KSU_SUSFS=y")
-            if self.opts.nomount:
-                required.append("CONFIG_NOMOUNT=y")
+            required = [
+                *self.cfg.required_configs,
+                "CONFIG_KSU=y",
+                "CONFIG_KPROBES=y",
+                "CONFIG_KALLSYMS_ALL=y",
+                "CONFIG_EXT4_FS=y",
+                "CONFIG_HEADERS_INSTALL=y",
+                "CONFIG_KSU_SUSFS=y",
+                "CONFIG_NOMOUNT=y",
+            ]
 
             missing = [opt for opt in required if not re.search(rf"^{re.escape(opt)}$", cfg_text, re.M)]
             if missing:
@@ -1127,7 +1100,7 @@ class KernelBuilder:
         linker_shim = self.work / "clang-lto-linker"
         lto_flags = (
             f"--threads={lld_threads} --thinlto-jobs={lld_threads}"
-            if self.opts.effective_lto == "thin"
+            if self.opts.lto == "thin"
             else f"--threads={lld_threads}"
         )
         linker_shim.write_text(f'#!/usr/bin/env bash\nexec "{lld_bin}" "$@" {lto_flags}\n', encoding="utf-8")
@@ -1147,7 +1120,7 @@ class KernelBuilder:
         return linker_shim, pahole_shim
 
     def compile_kernel(self) -> None:
-        with self.runner.group(f"Compile Kernel ({self.opts.effective_lto} LTO)", self.state.timings, "Compile"):
+        with self.runner.group(f"Compile Kernel ({self.opts.lto} LTO)", self.state.timings, "Compile"):
             tmp_dir = self.work / "tmp"
             tmp_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1164,14 +1137,11 @@ class KernelBuilder:
                 f"PAHOLE={pahole_shim}",
                 "CC=clang",
                 "CXX=clang++",
+                "KSU_REQUIRE_PREINIT=1",
+                f"KSU_EXPECTED_SIZE2={self.cfg.ksu_expected_size2}",
+                f"KSU_EXPECTED_HASH2={self.cfg.ksu_expected_hash2}",
+                "KSU_SECOND_SIGNATURE_RELEASE=1",
             ]
-            if self.opts.ksu_mode == "ksu":
-                make_cmd.extend([
-                    "KSU_REQUIRE_PREINIT=1",
-                    f"KSU_EXPECTED_SIZE2={self.cfg.ksu_expected_size2}",
-                    f"KSU_EXPECTED_HASH2={self.cfg.ksu_expected_hash2}",
-                    "KSU_SECOND_SIGNATURE_RELEASE=1",
-                ])
             if self.opts.toolchain == "llvm-dev":
                 make_cmd.append("KALLSYMS_EXTRA_PASS=1")
 
@@ -1200,23 +1170,20 @@ class KernelBuilder:
 
             sym_text = symmap.read_text(encoding="utf-8", errors="replace")
 
-            if self.opts.ksu_mode == "ksu":
-                self.state.ksu_syms = len(re.findall(r" [TtDdBbRr] ksu_", sym_text))
-                if self.state.ksu_syms == 0:
-                    raise BuildError("No FinaSU (ksu_*) symbols found in compiled binary.")
-                self.runner.log(f"[+] FinaSU symbols verified: {self.state.ksu_syms}")
+            self.state.ksu_syms = len(re.findall(r" [TtDdBbRr] ksu_", sym_text))
+            if self.state.ksu_syms == 0:
+                raise BuildError("No FinaSU (ksu_*) symbols found in compiled binary.")
+            self.runner.log(f"[+] FinaSU symbols verified: {self.state.ksu_syms}")
 
-                if self.opts.susfs:
-                    self.state.susfs_syms = len(re.findall(r" [TtDdBbRr] susfs_", sym_text))
-                    if self.state.susfs_syms == 0:
-                        raise BuildError("No SuSFS (susfs_*) symbols found in compiled binary.")
-                    self.runner.log(f"[+] SuSFS symbols verified: {self.state.susfs_syms}")
+            self.state.susfs_syms = len(re.findall(r" [TtDdBbRr] susfs_", sym_text))
+            if self.state.susfs_syms == 0:
+                raise BuildError("No SuSFS (susfs_*) symbols found in compiled binary.")
+            self.runner.log(f"[+] SuSFS symbols verified: {self.state.susfs_syms}")
 
-            if self.opts.nomount:
-                self.state.nm_syms = len(re.findall(r"nomount", sym_text, re.IGNORECASE))
-                if self.state.nm_syms == 0:
-                    raise BuildError("No NoMount symbols found in compiled binary.")
-                self.runner.log(f"[+] NoMount symbols verified: {self.state.nm_syms}")
+            self.state.nm_syms = len(re.findall(r"nomount", sym_text, re.IGNORECASE))
+            if self.state.nm_syms == 0:
+                raise BuildError("No NoMount symbols found in compiled binary.")
+            self.runner.log(f"[+] NoMount symbols verified: {self.state.nm_syms}")
 
     def package_anykernel(self) -> None:
         with self.runner.group("Package AnyKernel3 Zip", self.state.timings, "Packaging"):
@@ -1304,7 +1271,6 @@ class KernelBuilder:
             "options": dataclasses.asdict(self.opts),
             "variant_label": self.opts.variant_label,
             "slug": self.opts.slug,
-            "effective_lto": self.opts.effective_lto,
             "state": dataclasses.asdict(self.state),
         }
         (self.artifacts_dir / f"manifest-{self.opts.slug}.json").write_text(
@@ -1323,21 +1289,9 @@ class KernelBuilder:
             check_dmesg=True,
         )
 
-        ksu_row = (
-            f"| **FinaSU** | ✅ Enabled | `{self.state.finasu_ver or 'HEAD'}` (`{self.state.finasu_branch}`, Hook: `{self.opts.ksu_hook}`) | `{self.state.ksu_syms}` symbols |"
-            if self.opts.ksu_mode == "ksu"
-            else "| **FinaSU** | ❌ Disabled | Vanilla Build | `-` |"
-        )
-        susfs_row = (
-            f"| **SuSFS** | ✅ Enabled | `{self.state.susfs_version or 'unknown'}` (`{self.state.susfs_branch}`) | `{self.state.susfs_syms}` symbols |"
-            if (self.opts.ksu_mode == "ksu" and self.opts.susfs)
-            else "| **SuSFS** | ❌ Disabled | Not included | `-` |"
-        )
-        nm_row = (
-            f"| **NoMount** | ✅ Enabled | Branch: `{self.state.nomount_branch}` | `{self.state.nm_syms}` symbols |"
-            if self.opts.nomount
-            else "| **NoMount** | ❌ Disabled | Not included | `-` |"
-        )
+        ksu_row = f"| **FinaSU** | ✅ Enabled | `{self.state.finasu_ver or 'HEAD'}` (`{self.state.finasu_branch}`, Hook: `{self.opts.ksu_hook}`) | `{self.state.ksu_syms}` symbols |"
+        susfs_row = f"| **SuSFS** | ✅ Enabled | `{self.state.susfs_version or 'unknown'}` (`{self.state.susfs_branch}`) | `{self.state.susfs_syms}` symbols |"
+        nm_row = f"| **NoMount** | ✅ Enabled | Branch: `{self.state.nomount_branch}` | `{self.state.nm_syms}` symbols |"
 
         timing_str = " | ".join(f"{k}: `{v}`" for k, v in self.state.timings.items()) or "N/A"
         fixes_str = ", ".join(f"`{fx}`" for fx in self.state.applied_fixes) or "None"
@@ -1355,7 +1309,7 @@ class KernelBuilder:
             f"| **Linux Version** | `{self.state.linux_version}` (Android {self.cfg.android_release}) |",
             f"| **Source** | [`{self.cfg.kernel_repo_slug}`](https://github.com/{self.cfg.kernel_repo_slug}/tree/{self.cfg.kernel_branch}) (`{self.cfg.kernel_branch}`) |",
             f"| **Toolchain** | `{self.state.toolchain_id}` — `{self.state.compiler_string}` (pahole `{self.state.pahole_version}`) |",
-            f"| **LTO Mode** | `{self.opts.effective_lto}` |",
+            f"| **LTO Mode** | `{self.opts.lto}` |",
             f"| **Applied Fixes** | {fixes_str} |",
             f"| **Stage Timings** | {timing_str} |",
             "",
@@ -1417,17 +1371,7 @@ def resolve_auto_version(requested: str, repo: str) -> str:
 
 def cmd_matrix(args: argparse.Namespace) -> None:
     cfg = ProjectConfig.from_toml(Path(args.config))
-    entries: list[dict[str, Any]] = []
-
-    if str_to_bool(args.ksu):
-        entries.append(
-            {"name": f"{cfg.kernel_version}-FinaSU+SuSFS", "slug": "finasu-susfs", "ksu_mode": "ksu", "susfs": True}
-        )
-
-    if not entries:
-        print("::error::No build variant selected. Enable build_ksu.", file=sys.stderr)
-        sys.exit(1)
-
+    entries = [{"name": f"{cfg.kernel_version}-FinaSU+SuSFS+NoMount", "slug": "finasu-susfs-nomount"}]
     version = resolve_auto_version(args.version, args.repo)
     append_github_output("matrix", json.dumps({"include": entries}))
     append_github_output("version", version)
@@ -1437,16 +1381,12 @@ def cmd_matrix(args: argparse.Namespace) -> None:
 def cmd_build(args: argparse.Namespace) -> None:
     cfg = ProjectConfig.from_toml(Path(args.config))
     opts = BuildOptions(
-        variant_name=args.variant_name,
-        ksu_mode=args.ksu_mode,
-        susfs=str_to_bool(args.susfs),
         version=args.version,
         toolchain=args.toolchain,
         custom_toolchain_url=args.custom_toolchain_url.strip(),
         dry_run=str_to_bool(args.dry_run),
         lto=args.lto,
         ksu_hook=args.ksu_hook,
-        nomount=str_to_bool(args.nomount),
     )
     KernelBuilder(cfg, opts).run()
 
@@ -1485,8 +1425,7 @@ def cmd_release(args: argparse.Namespace) -> None:
     if not manifests:
         raise BuildError(f"No manifest-*.json files found in {art_dir}")
 
-    builds = [json.loads(p.read_text(encoding="utf-8")) for p in manifests]
-    rep = next((b for b in builds if b["options"]["susfs"]), builds[0])
+    rep = json.loads(manifests[0].read_text(encoding="utf-8"))
 
     zips = sorted(art_dir.glob("*.zip"))
     if not zips:
@@ -1517,8 +1456,8 @@ def cmd_release(args: argparse.Namespace) -> None:
 - **Toolchain:** `{st.get('toolchain_id', 'custom')}` — `{st['compiler_string']}` (pahole `{st.get('pahole_version', 'N/A')}`)
 - **LTO Mode:** `{args.lto.capitalize()}`
 - **FinaSU Hook:** `{args.ksu_hook}`
-- **SuSFS Version:** `{st.get('susfs_version') or 'Not included'}`
-- **NoMount:** `{'Enabled' if str_to_bool(args.nomount) else 'Disabled'}`
+- **SuSFS Version:** `{st.get('susfs_version') or 'unknown'}`
+- **NoMount:** `Enabled`
 
 ---
 
@@ -1540,7 +1479,7 @@ def cmd_release(args: argparse.Namespace) -> None:
 ### FinaSU (`{st.get('finasu_branch', 'dev')}`)
 {changelogs.get('finasu', '*No changelog available*')}
 
-### SuSFS (`{st.get('susfs_branch', 'gki-android15-6.6')}`)
+### SuSFS (`{st.get('susfs_branch', 'gki-android15-6.6-dev')}`)
 {changelogs.get('susfs', '*No changelog available*')}
 
 ### NoMount (`{st.get('nomount_branch', 'dev')}`)
@@ -1558,23 +1497,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_mat = sub.add_parser("matrix")
     p_mat.add_argument("--config", default="kernel.toml")
-    p_mat.add_argument("--ksu", required=True)
     p_mat.add_argument("--version", default="auto")
     p_mat.add_argument("--repo", default="")
     p_mat.set_defaults(func=cmd_matrix)
 
     p_bld = sub.add_parser("build")
     p_bld.add_argument("--config", default="kernel.toml")
-    p_bld.add_argument("--variant-name", required=True)
-    p_bld.add_argument("--ksu-mode", required=True, choices=["ksu"])
-    p_bld.add_argument("--susfs", required=True)
     p_bld.add_argument("--version", required=True)
     p_bld.add_argument("--toolchain", required=True, choices=["llvm-dev", "aosp-dev", "neutron", "custom-url"])
     p_bld.add_argument("--custom-toolchain-url", default="")
     p_bld.add_argument("--dry-run", required=True)
     p_bld.add_argument("--lto", required=True, choices=["full", "thin", "none"])
     p_bld.add_argument("--ksu-hook", required=True, choices=["susfs_inline", "tracepoint"])
-    p_bld.add_argument("--nomount", required=True)
     p_bld.set_defaults(func=cmd_build)
 
     p_rec = sub.add_parser("recover-logs")
@@ -1588,7 +1522,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_rel.add_argument("--repo", required=True)
     p_rel.add_argument("--lto", required=True)
     p_rel.add_argument("--ksu-hook", required=True)
-    p_rel.add_argument("--nomount", required=True)
     p_rel.set_defaults(func=cmd_release)
 
     return parser

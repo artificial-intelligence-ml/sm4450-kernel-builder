@@ -35,10 +35,6 @@ on:
           - full
           - thin
           - none
-      build_ksu:
-        description: "Build FinaSU + SuSFS variant"
-        default: true
-        type: boolean
       ksu_hook:
         description: "FinaSU syscall hook backend"
         default: "susfs_inline"
@@ -46,10 +42,6 @@ on:
         options:
           - susfs_inline
           - tracepoint
-      enable_nomount:
-        description: "Enable NoMount support"
-        default: true
-        type: boolean
 
 jobs:
   prepare:
@@ -70,7 +62,6 @@ jobs:
         run: |
           python3 scripts/kernel_builder.py matrix \
             --config kernel.toml \
-            --ksu "${{ inputs.build_ksu }}" \
             --version "${{ inputs.version }}" \
             --repo "${{ github.repository }}"
 
@@ -93,16 +84,12 @@ jobs:
         run: |
           python3 scripts/kernel_builder.py build \
             --config kernel.toml \
-            --variant-name "${{ matrix.name }}" \
-            --ksu-mode "${{ matrix.ksu_mode }}" \
-            --susfs "${{ matrix.susfs }}" \
             --version "${{ needs.prepare.outputs.version }}" \
             --toolchain "${{ inputs.toolchain }}" \
             --custom-toolchain-url "${{ inputs.custom_toolchain_url }}" \
             --dry-run "${{ inputs.dry_run }}" \
             --lto "${{ inputs.lto }}" \
-            --ksu-hook "${{ inputs.ksu_hook }}" \
-            --nomount "${{ inputs.enable_nomount }}"
+            --ksu-hook "${{ inputs.ksu_hook }}"
 
       - name: Upload Variant Artifacts
         if: always()
@@ -116,9 +103,9 @@ jobs:
           if-no-files-found: warn
 
   bundle:
-    name: Bundle Artifacts & Crash Recovery
+    name: Crash Log Recovery
     needs: build
-    if: always()
+    if: needs.build.result != 'success'
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -136,7 +123,6 @@ jobs:
           digest-mismatch: error
 
       - name: Recover Logs If Runner Crashed
-        if: needs.build.result != 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -146,10 +132,10 @@ jobs:
             --repo "${{ github.repository }}" \
             --run-id "${{ github.run_id }}"
 
-      - name: Upload Combined Bundle
+      - name: Upload Crash Diagnostics
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: all-builds-${{ github.run_number }}
+          name: crash-logs-${{ github.run_number }}
           path: bundled-artifacts/
           compression-level: 0
           overwrite: true
@@ -186,8 +172,7 @@ jobs:
             --artifacts-dir release-artifacts \
             --repo "${{ github.repository }}" \
             --lto "${{ inputs.lto }}" \
-            --ksu-hook "${{ inputs.ksu_hook }}" \
-            --nomount "${{ inputs.enable_nomount }}"
+            --ksu-hook "${{ inputs.ksu_hook }}"
 
       - name: Attest Build Provenance
         uses: actions/attest-build-provenance@v4
