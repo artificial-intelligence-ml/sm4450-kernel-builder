@@ -832,7 +832,6 @@ class KernelBuilder:
 
             frag_path = self.ksrc / "arch" / "arm64" / "configs" / self.cfg.vendor_fragment if self.cfg.vendor_fragment else None
             if frag_path and frag_path.exists():
-                self.fix_mgr.apply_vendor_fragment_fixes(frag_path)
                 self.runner.run(["make", *make_args, self.cfg.kernel_defconfig, self.cfg.vendor_fragment], cwd=self.ksrc)
             else:
                 self.runner.run(["make", *make_args, self.cfg.kernel_defconfig], cwd=self.ksrc)
@@ -851,7 +850,6 @@ class KernelBuilder:
                 flags.extend([
                     "-e", "KSU", "-e", "KPROBES", "-e", "KALLSYMS", "-e", "KALLSYMS_ALL",
                     "-e", "EXT4_FS", "-e", "HEADERS_INSTALL", "-e", "OVERLAY_FS",
-                    "-d", "KSU_MANUAL_HOOK",
                 ])
                 if self.opts.susfs:
                     flags.extend([
@@ -861,8 +859,8 @@ class KernelBuilder:
                         "-e", "KSU_SUSFS_SPOOF_UNAME", "-e", "KSU_SUSFS_ENABLE_LOG",
                         "-e", "KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS",
                         "-e", "KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG",
-                        "-e", "KSU_SUSFS_OPEN_REDIRECT", "-e", "KSU_SUSFS_SUS_MEMFD",
-                        "-e", "KSU_SUSFS_PRIORITY_UID_FILTER", "-e", "KSU_SUSFS_SUS_PROC_FD_LINK",
+                        "-e", "KSU_SUSFS_OPEN_REDIRECT",
+                        "-e", "KSU_SUSFS_PRIORITY_UID_FILTER",
                     ])
                     if self.opts.ksu_hook == "susfs_inline":
                         flags.extend(["-d", "KSU_HOOK_TRACEPOINT", "-e", "KSU_HOOK_SUSFS_INLINE"])

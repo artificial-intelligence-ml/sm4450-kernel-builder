@@ -15,18 +15,14 @@ class FixError(RuntimeError):
 class FixesConfig:
     patches_dir: str = "patches"
     finasu_susfs_abi: bool = True
-    susfs_unused_fn_cflag: bool = True
     strip_gki_protected_exports: bool = True
-    strip_vendor_localversion: bool = True
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> FixesConfig:
         return cls(
             patches_dir=str(data.get("patches_dir", "patches")),
             finasu_susfs_abi=bool(data.get("finasu_susfs_abi", True)),
-            susfs_unused_fn_cflag=bool(data.get("susfs_unused_fn_cflag", True)),
             strip_gki_protected_exports=bool(data.get("strip_gki_protected_exports", True)),
-            strip_vendor_localversion=bool(data.get("strip_vendor_localversion", True)),
         )
 
 
@@ -37,22 +33,7 @@ class FixManager:
         self.log = log_fn
         self.applied: list[str] = []
 
-    @staticmethod
-    def _append_unique_line(file_path: Path, marker: str, line_to_add: str) -> bool:
-        content = file_path.read_text(encoding="utf-8") if file_path.exists() else ""
-        if marker in content:
-            return False
-        sep = "" if (not content or content.endswith("\n")) else "\n"
-        file_path.write_text(f"{content}{sep}\n{line_to_add}\n", encoding="utf-8")
-        return True
-
     def apply_susfs_fixes(self, kroot: Path, finasu_dest: Path | None) -> None:
-        if self.cfg.susfs_unused_fn_cflag:
-            makefile = kroot / "fs" / "Makefile"
-            if self._append_unique_line(makefile, "CFLAGS_susfs.o", "CFLAGS_susfs.o += -Wno-unused-function"):
-                self.applied.append("susfs_unused_fn_cflag")
-                self.log("[+] Fix applied: CFLAGS_susfs.o += -Wno-unused-function")
-
         if self.cfg.strip_gki_protected_exports:
             removed = False
             for abi_file in (
@@ -121,16 +102,6 @@ class FixManager:
                 f"[+] Fix applied: patched {path_hide.name} for SuSFS ABI "
                 f"(fuse_fn={has_fuse_fn}, inode_1arg={has_inode_1arg})"
             )
-
-    def apply_vendor_fragment_fixes(self, frag_path: Path | None) -> None:
-        if not (self.cfg.strip_vendor_localversion and frag_path and frag_path.exists()):
-            return
-        lines = frag_path.read_text(encoding="utf-8").splitlines(keepends=True)
-        cleaned = [ln for ln in lines if "CONFIG_LOCALVERSION" not in ln]
-        if len(cleaned) != len(lines):
-            frag_path.write_text("".join(cleaned), encoding="utf-8")
-            self.applied.append("strip_vendor_localversion")
-            self.log(f"[+] Fix applied: stripped CONFIG_LOCALVERSION from {frag_path.name}")
 
     def _apply_patch_dir(self, patch_dir: Path, target_dir: Path, label: str) -> None:
         if not (patch_dir.is_dir() and target_dir.is_dir()):
