@@ -101,7 +101,6 @@ class BuildOptions:
     ksu_mode: str
     susfs: bool
     version: str
-    target: str
     dry_run: bool
     lto: str
     ksu_hook: str
@@ -109,21 +108,16 @@ class BuildOptions:
 
     @property
     def effective_lto(self) -> str:
-        return "none" if self.ksu_mode == "vanilla_nolto" else self.lto
+        return self.lto
 
     @property
     def needs_full_compile(self) -> bool:
-        return (not self.dry_run) and (self.target == "kernel")
+        return not self.dry_run
 
     @property
     def variant_label(self) -> str:
-        base = {
-            "ksu": "FinaSU",
-            "vanilla_nolto": "Vanilla+NoLTO",
-        }.get(self.ksu_mode, "Vanilla")
-
-        parts = [base]
-        if self.ksu_mode == "ksu" and self.susfs:
+        parts = ["FinaSU"]
+        if self.susfs:
             parts.append("SuSFS")
             if self.ksu_hook == "susfs_inline":
                 parts.append("Inline")
@@ -494,13 +488,6 @@ class KernelBuilder:
                 dummy.write_text(f"dry-run-{self.opts.variant_label}\n", encoding="utf-8")
                 self.state.status = "dry-run-ok"
                 self.runner.log("[+] Dry-run completed successfully.")
-                return
-
-            if self.opts.target == "defconfig":
-                dest = self.artifacts_dir / f"config-{self.opts.slug}.txt"
-                shutil.copy2(self.outdir / ".config", dest)
-                self.state.status = "defconfig-ok"
-                self.runner.log(f"[+] Saved defconfig to {dest.name}")
                 return
 
             self.optimize_swap_and_memory()
@@ -1224,26 +1211,47 @@ class KernelBuilder:
         append_github_summary("\n".join(summary))
 
 
+def resolve_auto_version(requested: str, repo: str) -> str:
+    req = requested.strip()
+    if req and req.lower() != "auto":
+        return req
+    if not repo:
+        return "v1.0"
+    res = subprocess.run(
+        ["gh", "api", f"repos/{repo}/releases?per_page=100", "--jq", ".[].tag_name"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        print(f"::warning::Failed to query releases for {repo}; defaulting to v1.0", file=sys.stderr)
+        return "v1.0"
+    versions: list[tuple[int, int]] = []
+    for tag in res.stdout.splitlines():
+        if m := re.fullmatch(r"v(\d+)\.(\d+)", tag.strip()):
+            versions.append((int(m.group(1)), int(m.group(2))))
+    if not versions:
+        return "v1.0"
+    major, minor = max(versions)
+    return f"v{major}.{minor + 1}"
+
+
 def cmd_matrix(args: argparse.Namespace) -> None:
     cfg = ProjectConfig.from_toml(Path(args.config))
     entries: list[dict[str, Any]] = []
 
-    if str_to_bool(args.vanilla):
-        entries.extend([
-            {"name": f"{cfg.kernel_version}-Vanilla", "slug": "vanilla", "ksu_mode": "vanilla", "susfs": False},
-            {"name": f"{cfg.kernel_version}-Vanilla+NoLTO", "slug": "vanilla-nolto", "ksu_mode": "vanilla_nolto", "susfs": False},
-        ])
     if str_to_bool(args.ksu):
         entries.append(
             {"name": f"{cfg.kernel_version}-FinaSU+SuSFS", "slug": "finasu-susfs", "ksu_mode": "ksu", "susfs": True}
         )
 
     if not entries:
-        print("::error::No build variant selected. Enable build_vanilla and/or build_ksu.", file=sys.stderr)
+        print("::error::No build variant selected. Enable build_ksu.", file=sys.stderr)
         sys.exit(1)
 
+    version = resolve_auto_version(args.version, args.repo)
     append_github_output("matrix", json.dumps({"include": entries}))
-    print(f"::notice::Generated {len(entries)} build variant(s): {[e['name'] for e in entries]}")
+    append_github_output("version", version)
+    print(f"::notice::Generated {len(entries)} build variant(s): {[e['name'] for e in entries]} | version={version}")
 
 
 def cmd_build(args: argparse.Namespace) -> None:
@@ -1253,7 +1261,6 @@ def cmd_build(args: argparse.Namespace) -> None:
         ksu_mode=args.ksu_mode,
         susfs=str_to_bool(args.susfs),
         version=args.version,
-        target=args.target,
         dry_run=str_to_bool(args.dry_run),
         lto=args.lto,
         ksu_hook=args.ksu_hook,
@@ -1369,17 +1376,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_mat = sub.add_parser("matrix")
     p_mat.add_argument("--config", default="kernel.toml")
-    p_mat.add_argument("--vanilla", required=True)
     p_mat.add_argument("--ksu", required=True)
+    p_mat.add_argument("--version", default="auto")
+    p_mat.add_argument("--repo", default="")
     p_mat.set_defaults(func=cmd_matrix)
 
     p_bld = sub.add_parser("build")
     p_bld.add_argument("--config", default="kernel.toml")
     p_bld.add_argument("--variant-name", required=True)
-    p_bld.add_argument("--ksu-mode", required=True, choices=["ksu", "vanilla", "vanilla_nolto"])
+    p_bld.add_argument("--ksu-mode", required=True, choices=["ksu"])
     p_bld.add_argument("--susfs", required=True)
     p_bld.add_argument("--version", required=True)
-    p_bld.add_argument("--target", required=True, choices=["kernel", "defconfig"])
     p_bld.add_argument("--dry-run", required=True)
     p_bld.add_argument("--lto", required=True, choices=["full", "thin", "none"])
     p_bld.add_argument("--ksu-hook", required=True, choices=["susfs_inline", "tracepoint"])
