@@ -175,7 +175,7 @@ jobs:
             --nomount "${{ inputs.enable_nomount }}"
 
       - name: Attest Build Provenance
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: release-artifacts/*.zip
 
