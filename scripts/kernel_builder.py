@@ -1407,7 +1407,7 @@ def resolve_auto_version(requested: str, repo: str) -> str:
         return "v1.0"
     versions: list[tuple[int, int]] = []
     for tag in res.stdout.splitlines():
-        if m := re.fullmatch(r"v(\d+)\.(\d+)", tag.strip()):
+        if m := re.fullmatch(r"v(\d+)\.(\d+)(?:-\d{4}\.\d{2}\.\d{2}(?:\.\d+)?)?", tag.strip()):
             versions.append((int(m.group(1)), int(m.group(2))))
     if not versions:
         return "v1.0"

@@ -1,0 +1,38 @@
+name: Upstream Watcher
+
+permissions: {}
+
+on:
+  schedule:
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: "Trigger build even if no upstream commit changed"
+        default: false
+        type: boolean
+
+concurrency:
+  group: upstream-watcher
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Check Upstream Updates
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Check Repos & Trigger Build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 scripts/upstream_watcher.py \
+            --config kernel.toml \
+            --repo "${{ github.repository }}" \
+            --ref "${{ github.ref_name }}" \
+            --force "${{ inputs.force_build || 'false' }}"

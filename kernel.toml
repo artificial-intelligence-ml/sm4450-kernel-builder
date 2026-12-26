@@ -59,3 +59,18 @@ required_configs = [
   "CONFIG_NET_SCH_FQ=y",
   'CONFIG_DEFAULT_TCP_CONG="bbr"',
 ]
+
+[watcher]
+workflow = "kernel-build.yml"
+state_branch = "watcher-state"
+tag_prefix = "v"
+tag_mode = "both"
+trigger_on_first_run = false
+toolchain = "llvm-dev"
+custom_toolchain_url = ""
+lto = "full"
+build_ksu = true
+ksu_hook = "susfs_inline"
+enable_nomount = true
+finasu_watch_path = "kernel"
+nomount_watch_path = "kernel/src"
