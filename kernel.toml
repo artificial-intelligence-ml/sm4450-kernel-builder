@@ -10,6 +10,13 @@ vendor_fragment = "vendor/parrot_perf.config"
 build_user = "builder"
 build_host = "github-actions"
 
+[toolchains]
+llvm_major = 24
+llvm_script_url = "https://apt.llvm.org/llvm.sh"
+aosp_url = "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel/clang-r639965.tar.gz"
+antman_url = "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
+custom_url = ""
+
 [sources]
 anykernel_repo = "https://github.com/osm0sis/AnyKernel3"
 susfs_repo = "https://gitlab.com/simonpunk/susfs4ksu"
@@ -19,7 +26,6 @@ finasu_branches = ["dev", "master"]
 nomount_repo = "https://github.com/maxsteeel/nomount.git"
 nomount_branches = ["dev", "master"]
 pahole_repo = "https://github.com/acmel/dwarves.git"
-antman_url = "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
 
 [ksu]
 expected_size2 = "0x02cc"

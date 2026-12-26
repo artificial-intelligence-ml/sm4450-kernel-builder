@@ -1,5 +1,5 @@
 name: Kernel Builder
-run-name: "Build ${{ inputs.version }} [LTO: ${{ inputs.lto }}]"
+run-name: "Build ${{ inputs.version }} [${{ inputs.toolchain }} | LTO: ${{ inputs.lto }}]"
 
 permissions: {}
 
@@ -9,6 +9,19 @@ on:
       version:
         description: "Kernel release version (auto = next v1.x)"
         default: "auto"
+        type: string
+      toolchain:
+        description: "Compiler toolchain"
+        default: "llvm-dev"
+        type: choice
+        options:
+          - llvm-dev
+          - aosp-dev
+          - neutron
+          - custom-url
+      custom_toolchain_url:
+        description: "Direct tarball/zip URL (only for custom-url)"
+        default: ""
         type: string
       dry_run:
         description: "Test pipeline without compiling"
@@ -84,6 +97,8 @@ jobs:
             --ksu-mode "${{ matrix.ksu_mode }}" \
             --susfs "${{ matrix.susfs }}" \
             --version "${{ needs.prepare.outputs.version }}" \
+            --toolchain "${{ inputs.toolchain }}" \
+            --custom-toolchain-url "${{ inputs.custom_toolchain_url }}" \
             --dry-run "${{ inputs.dry_run }}" \
             --lto "${{ inputs.lto }}" \
             --ksu-hook "${{ inputs.ksu_hook }}" \

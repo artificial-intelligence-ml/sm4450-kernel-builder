@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import tomllib
+import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass, field
@@ -23,6 +24,25 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from fixes import FixError, FixesConfig, FixManager
+
+
+@dataclass(frozen=True)
+class ToolchainConfig:
+    llvm_major: int
+    llvm_script_url: str
+    aosp_url: str
+    antman_url: str
+    custom_url: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ToolchainConfig:
+        return cls(
+            llvm_major=int(data["llvm_major"]),
+            llvm_script_url=str(data["llvm_script_url"]),
+            aosp_url=str(data["aosp_url"]),
+            antman_url=str(data["antman_url"]),
+            custom_url=str(data.get("custom_url", "")),
+        )
 
 
 @dataclass(frozen=True)
@@ -37,6 +57,7 @@ class ProjectConfig:
     vendor_fragment: str
     build_user: str
     build_host: str
+    toolchains: ToolchainConfig
     anykernel_repo: str
     susfs_repo: str
     susfs_branches: tuple[str, str]
@@ -45,7 +66,6 @@ class ProjectConfig:
     nomount_repo: str
     nomount_branches: tuple[str, str]
     pahole_repo: str
-    antman_url: str
     ksu_expected_size2: str
     ksu_expected_hash2: str
     fixes: FixesConfig
@@ -72,6 +92,7 @@ class ProjectConfig:
             vendor_fragment=k.get("vendor_fragment", ""),
             build_user=k.get("build_user", "builder"),
             build_host=k.get("build_host", "github-actions"),
+            toolchains=ToolchainConfig.from_dict(raw["toolchains"]),
             anykernel_repo=s["anykernel_repo"],
             susfs_repo=s["susfs_repo"],
             susfs_branches=(s["susfs_branches"][0], s["susfs_branches"][1]),
@@ -80,7 +101,6 @@ class ProjectConfig:
             nomount_repo=s["nomount_repo"],
             nomount_branches=(s["nomount_branches"][0], s["nomount_branches"][1]),
             pahole_repo=s["pahole_repo"],
-            antman_url=s["antman_url"],
             ksu_expected_size2=ksu["expected_size2"],
             ksu_expected_hash2=ksu["expected_hash2"],
             fixes=FixesConfig.from_dict(raw.get("fixes", {})),
@@ -101,6 +121,8 @@ class BuildOptions:
     ksu_mode: str
     susfs: bool
     version: str
+    toolchain: str
+    custom_toolchain_url: str
     dry_run: bool
     lto: str
     ksu_hook: str
@@ -135,6 +157,7 @@ class BuildState:
     status: str = "running"
     failure_reason: str = ""
     linux_version: str = "N/A"
+    toolchain_id: str = ""
     compiler_string: str = "N/A"
     pahole_version: str = "N/A"
     compile_time: str = "Skipped"
@@ -446,7 +469,7 @@ class KernelBuilder:
     def __init__(self, cfg: ProjectConfig, opts: BuildOptions) -> None:
         self.cfg = cfg
         self.opts = opts
-        self.state = BuildState()
+        self.state = BuildState(toolchain_id=opts.toolchain)
 
         self.workdir = Path.cwd()
         self.artifacts_dir = self.workdir / "artifacts"
@@ -459,7 +482,8 @@ class KernelBuilder:
         self.susfs_dir = self.work / "susfs"
         self.finasu_stage = self.work / "FinaSU"
         self.nomount_dir = self.work / "nomount"
-        self.clang_dir = self.work / "neutron-clang"
+        self.toolchain_dir = self.work / "toolchain"
+        self.toolchain_bin: Path | None = None
         self.pahole_prefix = Path.home() / ".local"
         self.ak_dir = self.work / "anykernel"
         self.ak_tools = self.work / "anykernel-arm64"
@@ -476,6 +500,11 @@ class KernelBuilder:
         signal.signal(signal.SIGTERM, self._handle_sigterm)
         pipeline_t0 = time.monotonic()
         try:
+            if self.opts.toolchain == "custom-url" and not (
+                self.opts.custom_toolchain_url or self.cfg.toolchains.custom_url
+            ):
+                raise BuildError("custom-url selected but no custom_toolchain_url provided.")
+
             self.install_dependencies()
             self.resolve_branches()
             self.parallel_fetch_and_setup()
@@ -516,6 +545,8 @@ class KernelBuilder:
                 "libdw-dev", "gh", "bc", "bison", "flex", "libssl-dev",
                 "libelf-dev", "cmake", "zlib1g-dev", "cpio",
                 "python3", "gawk", "wget", "curl", "patch",
+                "lsb-release", "gnupg", "software-properties-common",
+                "ca-certificates", "xz-utils", "zstd",
             ])
 
     def _resolve_branch(self, repo: str, preferred: str, fallback: str) -> str:
@@ -553,21 +584,90 @@ class KernelBuilder:
         except Exception:
             return f"*Failed to fetch changelog for `{repo_slug}@{branch}`*"
 
-    def _setup_neutron_clang(self) -> None:
-        self.runner.log("[*] Downloading fresh Neutron Clang via antman...")
-        self.clang_dir.mkdir(parents=True, exist_ok=True)
-        antman = self.clang_dir / "antman"
-        urllib.request.urlretrieve(self.cfg.antman_url, antman)
-        antman.chmod(antman.stat().st_mode | stat.S_IXUSR)
-        self.runner.run(["./antman", "-S"], cwd=self.clang_dir, retries=4, quiet=True)
+    @staticmethod
+    def _find_clang_bin(root: Path) -> Path:
+        direct = root / "bin" / "clang"
+        if direct.exists():
+            return direct.parent
+        for cand in sorted(root.rglob("clang")):
+            if cand.parent.name == "bin" and (cand.is_file() or cand.is_symlink()):
+                return cand.parent
+        raise BuildError(f"Could not locate bin/clang inside {root}")
 
-        clang_bin = self.clang_dir / "bin" / "clang"
+    def _setup_llvm_dev(self) -> Path:
+        ver = str(self.cfg.toolchains.llvm_major)
+        self.runner.log(f"[*] Installing fresh LLVM {ver} Nightly from apt.llvm.org...")
+        llvm_sh = self.work / "llvm.sh"
+        self.runner.run(
+            ["curl", "-fsSL", self.cfg.toolchains.llvm_script_url, "-o", str(llvm_sh)],
+            retries=3,
+            quiet=True,
+        )
+        llvm_sh.chmod(0o755)
+        self.runner.run(["sudo", "-E", str(llvm_sh), ver], retries=2, quiet=True)
+        self.runner.run(
+            ["sudo", "-E", "apt-get", "install", "-y", "-qq", f"clang-{ver}", f"lld-{ver}", f"llvm-{ver}"],
+            retries=2,
+            quiet=True,
+        )
+        bin_dir = Path(f"/usr/lib/llvm-{ver}/bin")
+        if not (bin_dir / "clang").exists():
+            raise BuildError(f"LLVM {ver} clang missing at {bin_dir}")
+        self.runner.log(f"[+] LLVM {ver} Nightly ready.")
+        return bin_dir
+
+    def _setup_neutron_clang(self) -> Path:
+        self.runner.log("[*] Downloading fresh Neutron Clang via antman...")
+        self.toolchain_dir.mkdir(parents=True, exist_ok=True)
+        antman = self.toolchain_dir / "antman"
+        urllib.request.urlretrieve(self.cfg.toolchains.antman_url, antman)
+        antman.chmod(antman.stat().st_mode | stat.S_IXUSR)
+        self.runner.run(["./antman", "-S"], cwd=self.toolchain_dir, retries=4, quiet=True)
+
+        clang_bin = self.toolchain_dir / "bin" / "clang"
         if subprocess.run([str(clang_bin), "-v"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
             self.runner.log("[*] Applying Neutron Clang glibc patch...")
-            self.runner.run(["./antman", "--patch=glibc"], cwd=self.clang_dir, retries=3, quiet=True)
+            self.runner.run(["./antman", "--patch=glibc"], cwd=self.toolchain_dir, retries=3, quiet=True)
         if not clang_bin.exists():
             raise BuildError(f"Neutron Clang binary missing at {clang_bin}")
         self.runner.log("[+] Neutron Clang ready.")
+        return clang_bin.parent
+
+    def _setup_archive_toolchain(self, url: str, label: str) -> Path:
+        self.runner.log(f"[*] Downloading {label} toolchain...")
+        self.toolchain_dir.mkdir(parents=True, exist_ok=True)
+        url_path = urllib.parse.urlparse(url).path.lower()
+        archive = self.work / "toolchain-archive"
+        self.runner.run(["curl", "-fsSL", url, "-o", str(archive)], retries=3, quiet=True)
+
+        if url_path.endswith(".zip"):
+            with zipfile.ZipFile(archive) as zf:
+                zf.extractall(self.toolchain_dir)
+        elif url_path.endswith((".zst", ".tzst")):
+            self.runner.run(["tar", "--zstd", "-xf", str(archive), "-C", str(self.toolchain_dir)], quiet=True)
+        else:
+            self.runner.run(["tar", "-xf", str(archive), "-C", str(self.toolchain_dir)], quiet=True)
+
+        archive.unlink(missing_ok=True)
+        bin_dir = self._find_clang_bin(self.toolchain_dir)
+        for item in bin_dir.iterdir():
+            if item.is_file():
+                item.chmod(item.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        self.runner.log(f"[+] {label} toolchain ready.")
+        return bin_dir
+
+    def _setup_toolchain(self) -> Path:
+        tc = self.opts.toolchain
+        if tc == "llvm-dev":
+            return self._setup_llvm_dev()
+        if tc == "aosp-dev":
+            return self._setup_archive_toolchain(self.cfg.toolchains.aosp_url, "AOSP Clang Dev")
+        if tc == "neutron":
+            return self._setup_neutron_clang()
+        if tc == "custom-url":
+            url = self.opts.custom_toolchain_url or self.cfg.toolchains.custom_url
+            return self._setup_archive_toolchain(url, "Custom")
+        raise BuildError(f"Unknown toolchain: {tc}")
 
     def _build_pahole(self) -> None:
         self.runner.log("[*] Building fresh pahole from source...")
@@ -617,7 +717,7 @@ class KernelBuilder:
             with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
                 tasks["ksrc"] = pool.submit(self._clone_repo, self.cfg.kernel_repo, self.ksrc, self.cfg.kernel_branch, True)
                 tasks["susfs"] = pool.submit(self._clone_repo, self.cfg.susfs_repo, self.susfs_dir, self.state.susfs_branch, True)
-                tasks["clang"] = pool.submit(self._setup_neutron_clang)
+                tasks["toolchain"] = pool.submit(self._setup_toolchain)
                 tasks["pahole"] = pool.submit(self._build_pahole)
 
                 if self.opts.ksu_mode == "ksu":
@@ -642,6 +742,8 @@ class KernelBuilder:
                 for fut in tasks.values():
                     fut.result()
 
+            self.toolchain_bin = tasks["toolchain"].result()
+
             susfs_base = self.cfg.susfs_repo.removeprefix("https://")
             susfs_log = self.runner.capture([
                 "git", "log", f"--pretty=format:- [%h](https://{susfs_base}/commit/%H) %s", "-1"
@@ -659,7 +761,9 @@ class KernelBuilder:
             self.runner.log(f"[+] Kernel source ready (Linux {self.state.linux_version})")
 
     def activate_toolchain(self) -> None:
-        clang_bin = self.clang_dir / "bin"
+        if not self.toolchain_bin:
+            raise BuildError("Toolchain bin directory not initialized.")
+        clang_bin = self.toolchain_bin
         pahole_bin = self.pahole_prefix / "bin"
         pahole_lib = self.pahole_prefix / "lib"
 
@@ -671,7 +775,9 @@ class KernelBuilder:
         first_line = clang_v.splitlines()[0] if clang_v else "Clang"
         self.state.compiler_string = re.sub(r"\(https?://.*", "", first_line).replace(" version", "").strip()
         self.state.pahole_version = self.runner.capture([str(pahole_bin / "pahole"), "--version"]).splitlines()[0]
-        self.runner.log(f"[+] Active Toolchain: {self.state.compiler_string} | pahole {self.state.pahole_version}")
+        self.runner.log(
+            f"[+] Active Toolchain [{self.opts.toolchain}]: {self.state.compiler_string} | pahole {self.state.pahole_version}"
+        )
 
     def _kroot(self) -> Path:
         return self.ksrc / "common" if (self.ksrc / "common" / "fs").is_dir() else self.ksrc
@@ -946,6 +1052,7 @@ class KernelBuilder:
     def _create_shims(self) -> tuple[Path, Path]:
         ram_gb = total_ram_gb()
         lld_threads = 4 if ram_gb >= 24.0 else 2
+        lld_bin = str(self.toolchain_bin / "ld.lld") if (self.toolchain_bin and (self.toolchain_bin / "ld.lld").exists()) else "ld.lld"
 
         linker_shim = self.work / "clang-lto-linker"
         lto_flags = (
@@ -953,7 +1060,7 @@ class KernelBuilder:
             if self.opts.effective_lto == "thin"
             else f"--threads={lld_threads}"
         )
-        linker_shim.write_text(f'#!/usr/bin/env bash\nexec ld.lld "$@" {lto_flags}\n', encoding="utf-8")
+        linker_shim.write_text(f'#!/usr/bin/env bash\nexec "{lld_bin}" "$@" {lto_flags}\n', encoding="utf-8")
         linker_shim.chmod(0o755)
 
         pahole_shim = self.work / "pahole-shim"
@@ -1016,7 +1123,8 @@ class KernelBuilder:
                 vmlinux = self.outdir / "vmlinux"
                 if not vmlinux.exists():
                     raise BuildError("Neither System.map nor vmlinux found in output directory.")
-                symmap.write_text(self.runner.capture(["llvm-nm", str(vmlinux)]), encoding="utf-8")
+                nm_bin = str(self.toolchain_bin / "llvm-nm") if (self.toolchain_bin and (self.toolchain_bin / "llvm-nm").exists()) else "llvm-nm"
+                symmap.write_text(self.runner.capture([nm_bin, str(vmlinux)]), encoding="utf-8")
 
             sym_text = symmap.read_text(encoding="utf-8", errors="replace")
 
@@ -1174,7 +1282,7 @@ class KernelBuilder:
             f"| **Kernel** | `{self.cfg.kernel_name} {self.opts.version}` |",
             f"| **Linux Version** | `{self.state.linux_version}` (Android {self.cfg.android_release}) |",
             f"| **Source** | [`{self.cfg.kernel_repo_slug}`](https://github.com/{self.cfg.kernel_repo_slug}/tree/{self.cfg.kernel_branch}) (`{self.cfg.kernel_branch}`) |",
-            f"| **Compiler** | `{self.state.compiler_string}` (pahole `{self.state.pahole_version}`) |",
+            f"| **Toolchain** | `{self.state.toolchain_id}` — `{self.state.compiler_string}` (pahole `{self.state.pahole_version}`) |",
             f"| **LTO Mode** | `{self.opts.effective_lto}` |",
             f"| **Applied Fixes** | {fixes_str} |",
             f"| **Stage Timings** | {timing_str} |",
@@ -1261,6 +1369,8 @@ def cmd_build(args: argparse.Namespace) -> None:
         ksu_mode=args.ksu_mode,
         susfs=str_to_bool(args.susfs),
         version=args.version,
+        toolchain=args.toolchain,
+        custom_toolchain_url=args.custom_toolchain_url.strip(),
         dry_run=str_to_bool(args.dry_run),
         lto=args.lto,
         ksu_hook=args.ksu_hook,
@@ -1332,7 +1442,7 @@ def cmd_release(args: argparse.Namespace) -> None:
 ## Build Information
 - **Kernel Version:** `{st['linux_version']}` (`Android{cfg['android_release']}-{cfg['kernel_version']}`)
 - **Kernel Source:** [`{rep['kernel_repo_slug']}`](https://github.com/{rep['kernel_repo_slug']}/tree/{cfg['kernel_branch']}) (`{cfg['kernel_branch']}`)
-- **Compiler:** `{st['compiler_string']}` (pahole `{st.get('pahole_version', 'N/A')}`)
+- **Toolchain:** `{st.get('toolchain_id', 'custom')}` — `{st['compiler_string']}` (pahole `{st.get('pahole_version', 'N/A')}`)
 - **LTO Mode:** `{args.lto.capitalize()}`
 - **FinaSU Hook:** `{args.ksu_hook}`
 - **SuSFS Version:** `{st.get('susfs_version') or 'Not included'}`
@@ -1387,6 +1497,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_bld.add_argument("--ksu-mode", required=True, choices=["ksu"])
     p_bld.add_argument("--susfs", required=True)
     p_bld.add_argument("--version", required=True)
+    p_bld.add_argument("--toolchain", required=True, choices=["llvm-dev", "aosp-dev", "neutron", "custom-url"])
+    p_bld.add_argument("--custom-toolchain-url", default="")
     p_bld.add_argument("--dry-run", required=True)
     p_bld.add_argument("--lto", required=True, choices=["full", "thin", "none"])
     p_bld.add_argument("--ksu-hook", required=True, choices=["susfs_inline", "tracepoint"])
