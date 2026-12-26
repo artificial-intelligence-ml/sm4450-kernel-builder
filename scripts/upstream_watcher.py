@@ -5,13 +5,11 @@ import concurrent.futures
 import datetime
 import json
 import os
-import re
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 
 class WatcherError(RuntimeError):
@@ -125,57 +123,12 @@ def has_active_build(workflow: str, repo: str) -> bool:
     return any(str(r.get("status", "")).lower() in active_states for r in runs)
 
 
-def next_version_tag(prefix: str, timezone_name: str, repo: str, tag_mode: str) -> str:
-    try:
-        tz = ZoneInfo(timezone_name)
-    except Exception:
-        tz = datetime.timezone.utc
-    date_str = datetime.datetime.now(tz).strftime("%Y.%m.%d")
-
-    existing: set[str] = set()
-    ls = run_cmd(["git", "ls-remote", "--tags", "origin"], check=False)
-    for line in ls.stdout.splitlines():
-        parts = line.split()
-        if len(parts) == 2 and parts[1].startswith("refs/tags/"):
-            existing.add(parts[1].removeprefix("refs/tags/").removesuffix("^{}"))
-    rel = run_cmd(
-        ["gh", "api", f"repos/{repo}/releases?per_page=100", "--jq", ".[].tag_name"],
-        check=False,
-    )
-    if rel.returncode == 0:
-        for line in rel.stdout.splitlines():
-            if t := line.strip():
-                existing.add(t)
-
-    if tag_mode == "date":
-        base = f"{prefix}{date_str}"
-        if base not in existing:
-            return base
-        seq = 2
-        while f"{base}.{seq}" in existing:
-            seq += 1
-        return f"{base}.{seq}"
-
-    pat = re.compile(rf"^{re.escape(prefix)}(\d+)\.(\d+)(?:-\d{{4}}\.\d{{2}}\.\d{{2}}(?:\.\d+)?)?$")
-    versions = [(int(m.group(1)), int(m.group(2))) for t in existing if (m := pat.fullmatch(t))]
-    if versions:
-        major, minor = max(versions)
-        semver = f"{prefix}{major}.{minor + 1}"
-    else:
-        semver = f"{prefix}1.0"
-    if tag_mode == "auto":
-        return semver
-    return f"{semver}-{date_str}"
-
-
-def trigger_build(workflow: str, repo: str, ref: str, version: str, watcher_cfg: dict[str, Any]) -> str:
+def trigger_build(workflow: str, repo: str, ref: str, watcher_cfg: dict[str, Any]) -> str:
     cmd = [
         "gh", "workflow", "run", workflow,
         "--repo", repo,
         "--ref", ref,
-        "-f", f"version={version}",
         "-f", f"toolchain={watcher_cfg.get('toolchain', 'llvm-dev')}",
-        "-f", f"custom_toolchain_url={watcher_cfg.get('custom_toolchain_url', '')}",
         "-f", "dry_run=false",
         "-f", f"lto={watcher_cfg.get('lto', 'full')}",
         "-f", f"ksu_hook={watcher_cfg.get('ksu_hook', 'susfs_inline')}",
@@ -232,10 +185,6 @@ def main() -> None:
 
     workflow = str(w.get("workflow", "kernel-build.yml"))
     state_branch = str(w.get("state_branch", "watcher-state"))
-    tag_prefix = str(w.get("tag_prefix", "v"))
-    tag_mode = str(w.get("tag_mode", "both")).strip().lower()
-    if tag_mode not in {"both", "auto", "date"}:
-        raise WatcherError(f"Invalid watcher tag_mode: {tag_mode}")
     trigger_on_first_run = bool(w.get("trigger_on_first_run", False))
     force_build = str_to_bool(args.force)
 
@@ -297,14 +246,13 @@ def main() -> None:
         write_summary(current, prev_sources, changed, note)
         return
 
-    version = next_version_tag(tag_prefix, k.get("timezone", "Asia/Kolkata"), args.repo, tag_mode)
-    dispatch_out = trigger_build(workflow, args.repo, args.ref, version, w)
-    reason = f"Trigger {version} ({', '.join(changed) if changed else 'manual force'})"
-    new_state["last_triggered_version"] = version
+    dispatch_out = trigger_build(workflow, args.repo, args.ref, w)
+    changed_label = ", ".join(changed) if changed else "manual force"
+    reason = f"Trigger {workflow} ({changed_label})"
     new_state["last_trigger_reason"] = reason
     push_state(state_branch, new_state, parent_commit, reason)
 
-    note = f"Triggered `{workflow}` with version `{version}` ({', '.join(changed) if changed else 'force_build'})."
+    note = f"Triggered `{workflow}` ({', '.join(changed) if changed else 'force_build'})."
     if dispatch_out:
         note += f" {dispatch_out}"
     print(f"[+] {note}")

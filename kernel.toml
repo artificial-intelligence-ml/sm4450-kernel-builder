@@ -18,7 +18,6 @@ aosp_revision = "auto"
 aosp_repo = "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86"
 aosp_branch = "main-kernel"
 antman_url = "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
-custom_url = ""
 
 [sources]
 anykernel_repo = "https://github.com/osm0sis/AnyKernel3"
@@ -67,7 +66,6 @@ tag_prefix = "v"
 tag_mode = "both"
 trigger_on_first_run = false
 toolchain = "llvm-dev"
-custom_toolchain_url = ""
 lto = "full"
 ksu_hook = "susfs_inline"
 finasu_watch_path = "kernel"

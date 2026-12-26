@@ -4,6 +4,7 @@ import argparse
 import concurrent.futures
 import contextlib
 import dataclasses
+import datetime
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
+from zoneinfo import ZoneInfo
 
 from fixes import FixError, FixesConfig, FixManager
 
@@ -35,7 +37,6 @@ class ToolchainConfig:
     aosp_repo: str
     aosp_branch: str
     antman_url: str
-    custom_url: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ToolchainConfig:
@@ -47,7 +48,6 @@ class ToolchainConfig:
             aosp_repo=str(data["aosp_repo"]).rstrip("/"),
             aosp_branch=str(data.get("aosp_branch", "main-kernel")).strip(),
             antman_url=str(data["antman_url"]),
-            custom_url=str(data.get("custom_url", "")),
         )
 
 
@@ -79,6 +79,8 @@ class ProjectConfig:
     enable_configs: tuple[str, ...]
     disable_configs: tuple[str, ...]
     required_configs: tuple[str, ...]
+    tag_prefix: str = "v"
+    tag_mode: str = "both"
 
     @classmethod
     def from_toml(cls, path: Path) -> ProjectConfig:
@@ -87,6 +89,7 @@ class ProjectConfig:
         s = raw["sources"]
         ksu = raw["ksu"]
         t = raw["tuning"]
+        w = raw.get("watcher", {})
         return cls(
             kernel_name=k["name"],
             kernel_version=k["version"],
@@ -114,6 +117,8 @@ class ProjectConfig:
             enable_configs=tuple(t.get("enable_configs", ())),
             disable_configs=tuple(t.get("disable_configs", ())),
             required_configs=tuple(t.get("required_configs", ())),
+            tag_prefix=str(w.get("tag_prefix", "v")),
+            tag_mode=str(w.get("tag_mode", "both")).strip().lower(),
         )
 
     @property
@@ -125,7 +130,6 @@ class ProjectConfig:
 class BuildOptions:
     version: str
     toolchain: str
-    custom_toolchain_url: str
     dry_run: bool
     lto: str
     ksu_hook: str
@@ -495,11 +499,6 @@ class KernelBuilder:
         signal.signal(signal.SIGTERM, self._handle_sigterm)
         pipeline_t0 = time.monotonic()
         try:
-            if self.opts.toolchain == "custom-url" and not (
-                self.opts.custom_toolchain_url or self.cfg.toolchains.custom_url
-            ):
-                raise BuildError("custom-url selected but no custom_toolchain_url provided.")
-
             self.install_dependencies()
             self.resolve_branches()
             self.parallel_fetch_and_setup()
@@ -723,9 +722,6 @@ class KernelBuilder:
             return self._setup_aosp_dev()
         if tc == "neutron":
             return self._setup_neutron_clang()
-        if tc == "custom-url":
-            url = self.opts.custom_toolchain_url or self.cfg.toolchains.custom_url
-            return self._setup_archive_toolchain(url, "Custom")
         raise BuildError(f"Unknown toolchain: {tc}")
 
     def _build_pahole(self) -> None:
@@ -1345,34 +1341,71 @@ class KernelBuilder:
         append_github_summary("\n".join(summary))
 
 
-def resolve_auto_version(requested: str, repo: str) -> str:
-    req = requested.strip()
-    if req and req.lower() != "auto":
-        return req
+def resolve_auto_version(
+    repo: str,
+    timezone_name: str = "Asia/Kolkata",
+    prefix: str = "v",
+    tag_mode: str = "both",
+) -> str:
+    if tag_mode not in {"both", "auto", "date"}:
+        raise BuildError(f"Invalid tag_mode: {tag_mode}")
+    try:
+        tz = ZoneInfo(timezone_name)
+    except Exception:
+        tz = datetime.timezone.utc
+    date_str = datetime.datetime.now(tz).strftime("%Y.%m.%d")
+
     if not repo:
-        return "v1.0"
-    res = subprocess.run(
+        if tag_mode == "date":
+            return f"{prefix}{date_str}"
+        if tag_mode == "auto":
+            return f"{prefix}1.0"
+        return f"{prefix}1.0-{date_str}"
+
+    existing: set[str] = set()
+    ls = subprocess.run(["git", "ls-remote", "--tags", "origin"], capture_output=True, text=True)
+    if ls.returncode == 0:
+        for line in ls.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1].startswith("refs/tags/"):
+                existing.add(parts[1].removeprefix("refs/tags/").removesuffix("^{}"))
+    rel = subprocess.run(
         ["gh", "api", f"repos/{repo}/releases?per_page=100", "--jq", ".[].tag_name"],
         capture_output=True,
         text=True,
     )
-    if res.returncode != 0:
-        print(f"::warning::Failed to query releases for {repo}; defaulting to v1.0", file=sys.stderr)
-        return "v1.0"
-    versions: list[tuple[int, int]] = []
-    for tag in res.stdout.splitlines():
-        if m := re.fullmatch(r"v(\d+)\.(\d+)(?:-\d{4}\.\d{2}\.\d{2}(?:\.\d+)?)?", tag.strip()):
-            versions.append((int(m.group(1)), int(m.group(2))))
-    if not versions:
-        return "v1.0"
-    major, minor = max(versions)
-    return f"v{major}.{minor + 1}"
+    if rel.returncode == 0:
+        for line in rel.stdout.splitlines():
+            if t := line.strip():
+                existing.add(t)
+    if ls.returncode != 0 and rel.returncode != 0:
+        print(f"::warning::Failed to query tags/releases for {repo}; defaulting to {prefix}1.0", file=sys.stderr)
+
+    if tag_mode == "date":
+        base = f"{prefix}{date_str}"
+        if base not in existing:
+            return base
+        seq = 2
+        while f"{base}.{seq}" in existing:
+            seq += 1
+        return f"{base}.{seq}"
+
+    pat = re.compile(rf"^{re.escape(prefix)}(\d+)\.(\d+)(?:-\d{{4}}\.\d{{2}}\.\d{{2}}(?:\.\d+)?)?$")
+    versions = [(int(m.group(1)), int(m.group(2))) for t in existing if (m := pat.fullmatch(t))]
+    if versions:
+        major, minor = max(versions)
+        semver = f"{prefix}{major}.{minor + 1}"
+    else:
+        semver = f"{prefix}1.0"
+    if tag_mode == "auto":
+        return semver
+    return f"{semver}-{date_str}"
 
 
 def cmd_matrix(args: argparse.Namespace) -> None:
     cfg = ProjectConfig.from_toml(Path(args.config))
     entries = [{"name": f"{cfg.kernel_version}-FinaSU+SuSFS+NoMount", "slug": "finasu-susfs-nomount"}]
-    version = resolve_auto_version(args.version, args.repo)
+    version = resolve_auto_version(args.repo, cfg.timezone, cfg.tag_prefix, cfg.tag_mode)
     append_github_output("matrix", json.dumps({"include": entries}))
     append_github_output("version", version)
     print(f"::notice::Generated {len(entries)} build variant(s): {[e['name'] for e in entries]} | version={version}")
@@ -1383,7 +1416,6 @@ def cmd_build(args: argparse.Namespace) -> None:
     opts = BuildOptions(
         version=args.version,
         toolchain=args.toolchain,
-        custom_toolchain_url=args.custom_toolchain_url.strip(),
         dry_run=str_to_bool(args.dry_run),
         lto=args.lto,
         ksu_hook=args.ksu_hook,
@@ -1453,7 +1485,7 @@ def cmd_release(args: argparse.Namespace) -> None:
 ## Build Information
 - **Kernel Version:** `{st['linux_version']}` (`Android{cfg['android_release']}-{cfg['kernel_version']}`)
 - **Kernel Source:** [`{rep['kernel_repo_slug']}`](https://github.com/{rep['kernel_repo_slug']}/tree/{cfg['kernel_branch']}) (`{cfg['kernel_branch']}`)
-- **Toolchain:** `{st.get('toolchain_id', 'custom')}` — `{st['compiler_string']}` (pahole `{st.get('pahole_version', 'N/A')}`)
+- **Toolchain:** `{st.get('toolchain_id', 'unknown')}` — `{st['compiler_string']}` (pahole `{st.get('pahole_version', 'N/A')}`)
 - **LTO Mode:** `{args.lto.capitalize()}`
 - **FinaSU Hook:** `{args.ksu_hook}`
 - **SuSFS Version:** `{st.get('susfs_version') or 'unknown'}`
@@ -1497,15 +1529,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_mat = sub.add_parser("matrix")
     p_mat.add_argument("--config", default="kernel.toml")
-    p_mat.add_argument("--version", default="auto")
     p_mat.add_argument("--repo", default="")
     p_mat.set_defaults(func=cmd_matrix)
 
     p_bld = sub.add_parser("build")
     p_bld.add_argument("--config", default="kernel.toml")
     p_bld.add_argument("--version", required=True)
-    p_bld.add_argument("--toolchain", required=True, choices=["llvm-dev", "aosp-dev", "neutron", "custom-url"])
-    p_bld.add_argument("--custom-toolchain-url", default="")
+    p_bld.add_argument("--toolchain", required=True, choices=["llvm-dev", "aosp-dev", "neutron"])
     p_bld.add_argument("--dry-run", required=True)
     p_bld.add_argument("--lto", required=True, choices=["full", "thin", "none"])
     p_bld.add_argument("--ksu-hook", required=True, choices=["susfs_inline", "tracepoint"])
