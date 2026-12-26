@@ -1,0 +1,6 @@
+_work/
+artifacts/
+bundled-artifacts/
+release-artifacts/
+__pycache__/
+*.pyc

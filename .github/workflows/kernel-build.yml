@@ -1,0 +1,201 @@
+name: Kernel Builder
+run-name: "Build ${{ inputs.version }} [${{ inputs.target }} | LTO: ${{ inputs.lto }}]"
+
+permissions: {}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Kernel release version"
+        default: "v1.0"
+        type: string
+      target:
+        description: "Build target"
+        default: "kernel"
+        type: choice
+        options:
+          - kernel
+          - defconfig
+      dry_run:
+        description: "Test pipeline without compiling"
+        default: false
+        type: boolean
+      lto:
+        description: "LTO optimization mode"
+        default: "full"
+        type: choice
+        options:
+          - full
+          - thin
+          - none
+      build_vanilla:
+        description: "Build Vanilla variants (Vanilla & Vanilla+NoLTO)"
+        default: false
+        type: boolean
+      build_ksu:
+        description: "Build FinaSU + SuSFS variant"
+        default: true
+        type: boolean
+      ksu_hook:
+        description: "FinaSU syscall hook backend"
+        default: "susfs_inline"
+        type: choice
+        options:
+          - susfs_inline
+          - tracepoint
+      enable_nomount:
+        description: "Enable NoMount support"
+        default: true
+        type: boolean
+
+jobs:
+  prepare:
+    name: Generate Matrix
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - id: matrix
+        name: Build Matrix JSON
+        run: |
+          python3 scripts/kernel_builder.py matrix \
+            --config kernel.toml \
+            --vanilla "${{ inputs.build_vanilla }}" \
+            --ksu "${{ inputs.build_ksu }}"
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: prepare
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Run Kernel Build Pipeline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/kernel_builder.py build \
+            --config kernel.toml \
+            --variant-name "${{ matrix.name }}" \
+            --ksu-mode "${{ matrix.ksu_mode }}" \
+            --susfs "${{ matrix.susfs }}" \
+            --version "${{ inputs.version }}" \
+            --target "${{ inputs.target }}" \
+            --dry-run "${{ inputs.dry_run }}" \
+            --lto "${{ inputs.lto }}" \
+            --ksu-hook "${{ inputs.ksu_hook }}" \
+            --nomount "${{ inputs.enable_nomount }}"
+
+      - name: Upload Variant Artifacts
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: variant-${{ matrix.slug }}-${{ github.run_number }}
+          path: artifacts/
+          compression-level: 0
+          overwrite: true
+          retention-days: 2
+          if-no-files-found: warn
+
+  bundle:
+    name: Bundle Artifacts & Crash Recovery
+    needs: build
+    if: always()
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Download Variant Artifacts
+        uses: actions/download-artifact@v8.0.2
+        continue-on-error: true
+        with:
+          path: bundled-artifacts
+          pattern: variant-*
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Recover Logs If Runner Crashed
+        if: needs.build.result != 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/kernel_builder.py recover-logs \
+            --artifacts-dir bundled-artifacts \
+            --repo "${{ github.repository }}" \
+            --run-id "${{ github.run_id }}"
+
+      - name: Upload Combined Bundle
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: all-builds-${{ github.run_number }}
+          path: bundled-artifacts/
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: warn
+
+  release:
+    name: Publish Release
+    needs: build
+    if: success() && inputs.target == 'kernel' && !inputs.dry_run
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    concurrency:
+      group: release-${{ github.repository }}-${{ inputs.version }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Download Variant Artifacts
+        uses: actions/download-artifact@v8.0.2
+        with:
+          path: release-artifacts
+          pattern: variant-*
+          merge-multiple: true
+          digest-mismatch: error
+
+      - id: prep
+        name: Prepare Checksums & Release Notes
+        run: |
+          python3 scripts/kernel_builder.py release \
+            --artifacts-dir release-artifacts \
+            --repo "${{ github.repository }}" \
+            --lto "${{ inputs.lto }}" \
+            --ksu-hook "${{ inputs.ksu_hook }}" \
+            --nomount "${{ inputs.enable_nomount }}"
+
+      - name: Attest Build Provenance
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: release-artifacts/*.zip
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3.1.0
+        with:
+          token: ${{ github.token }}
+          tag_name: ${{ steps.prep.outputs.tag }}
+          name: ${{ steps.prep.outputs.release_name }}
+          body_path: release-artifacts/release-body.md
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: |
+            release-artifacts/*.zip
+            release-artifacts/checksums.sha256

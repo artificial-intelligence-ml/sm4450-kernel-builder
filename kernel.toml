@@ -1,0 +1,92 @@
+[kernel]
+name = "sm4450"
+version = "6.6"
+android_release = "15"
+timezone = "Asia/Kolkata"
+repo = "https://github.com/TopexGuy/android_kernel_xiaomi_sm4450"
+branch = "17"
+defconfig = "gki_defconfig"
+vendor_fragment = "vendor/parrot_perf.config"
+build_user = "builder"
+build_host = "github-actions"
+
+[sources]
+anykernel_repo = "https://github.com/osm0sis/AnyKernel3"
+susfs_repo = "https://gitlab.com/simonpunk/susfs4ksu"
+susfs_branches = ["gki-android15-6.6-dev", "gki-android15-6.6"]
+finasu_repo = "https://github.com/LyraVoid/FinaSU.git"
+finasu_branches = ["dev", "master"]
+nomount_repo = "https://github.com/maxsteeel/nomount.git"
+nomount_branches = ["dev", "master"]
+pahole_repo = "https://github.com/acmel/dwarves.git"
+antman_url = "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
+
+[ksu]
+expected_size2 = "0x02cc"
+expected_hash2 = "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
+
+[fixes]
+patches_dir = "patches"
+finasu_susfs_abi = true
+susfs_unused_fn_cflag = true
+strip_gki_protected_exports = true
+strip_vendor_localversion = true
+
+[tuning]
+cmdline_extra = [
+  "kfence.sample_interval=0",
+  "workqueue.power_efficient=1",
+  "page_owner=off",
+]
+enable_configs = [
+  "WQ_POWER_EFFICIENT_DEFAULT",
+  "TCP_CONG_ADVANCED",
+  "TCP_CONG_BBR",
+  "DEFAULT_BBR",
+  "NET_SCHED",
+  "NET_SCH_FQ",
+  "NET_SCH_FQ_CODEL",
+]
+disable_configs = [
+  "RCU_TRACE",
+  "RCU_LAZY_DEFAULT_OFF",
+  "DEFAULT_CUBIC",
+  "DEFAULT_RENO",
+  "INPUT_JOYSTICK",
+  "JOYSTICK_XPAD",
+  "JOYSTICK_XPAD_FF",
+  "JOYSTICK_XPAD_LEDS",
+  "HID_PLAYSTATION",
+  "PLAYSTATION_FF",
+  "HID_NINTENDO",
+  "NINTENDO_FF",
+  "HID_SONY",
+  "SONY_FF",
+  "HID_STEAM",
+  "HID_WIIMOTE",
+  "HID_ROCCAT",
+  "KUNIT",
+  "KUNIT_DEBUGFS",
+  "KUNIT_TEST",
+  "KUNIT_EXAMPLE_TEST",
+  "TIME_KUNIT_TEST",
+  "EXT4_KUNIT_TESTS",
+  "FAT_KUNIT_TEST",
+  "INPUT_KUNIT_TEST",
+  "HID_KUNIT_TEST",
+  "CLK_KUNIT_TEST",
+  "CLK_GATE_KUNIT_TEST",
+  "IIO_FORMAT_KUNIT_TEST",
+  "RTC_LIB_KUNIT_TEST",
+  "REGMAP_KUNIT",
+  "SND_SOC_TOPOLOGY_KUNIT_TEST",
+  "SND_SOC_UTILS_KUNIT_TEST",
+  "ANDROID_WRAPFD_KUNIT_TEST",
+  "NETDEV_ADDR_LIST_TEST",
+]
+required_configs = [
+  "CONFIG_TCP_CONG_BBR=y",
+  "CONFIG_NET_SCH_FQ=y",
+  'CONFIG_DEFAULT_TCP_CONG="bbr"',
+  "CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y",
+]
