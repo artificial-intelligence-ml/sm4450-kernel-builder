@@ -175,7 +175,7 @@ jobs:
           tag_name: ${{ steps.prep.outputs.tag }}
           name: ${{ steps.prep.outputs.release_name }}
           body_path: release-artifacts/release-body.md
-          prerelease: true
+          prerelease: false
           fail_on_unmatched_files: true
           files: |
             release-artifacts/*.zip
