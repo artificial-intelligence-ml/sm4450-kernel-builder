@@ -39,7 +39,9 @@ finasu_susfs_abi = true
 strip_gki_protected_exports = true
 
 [tuning]
-cmdline_extra = []
+cmdline_extra = [
+  "kfence.sample_interval=0",
+]
 enable_configs = [
   "TCP_CONG_ADVANCED",
   "TCP_CONG_BBR",
