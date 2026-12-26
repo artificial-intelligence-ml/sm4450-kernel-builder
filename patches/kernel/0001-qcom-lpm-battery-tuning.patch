@@ -11,19 +11,6 @@ index 9739c4f..0ea5ff8 100644
  		for (i = 0; i < MAXSAMPLES; i++) {
  
  			if ((cluster_gov->history[i].mode == j) &&
-diff --git a/drivers/cpuidle/governors/qcom-lpm.c b/drivers/cpuidle/governors/qcom-lpm.c
-index d1cb97a..00e5e8a 100644
---- a/drivers/cpuidle/governors/qcom-lpm.c
-+++ b/drivers/cpuidle/governors/qcom-lpm.c
-@@ -863,7 +863,7 @@ static void qcom_lpm_suspend_trace(void *unused, const char *action,
- 
- static struct cpuidle_governor lpm_governor = {
- 	.name =		"qcom-cpu-lpm",
--	.rating =	50,
-+	.rating =	52,
- 	.enable =	lpm_enable_device,
- 	.disable =	lpm_disable_device,
- 	.select =	lpm_select,
 diff --git a/drivers/cpuidle/governors/qcom-lpm.h b/drivers/cpuidle/governors/qcom-lpm.h
 index a548cf4..49a61b4 100644
 --- a/drivers/cpuidle/governors/qcom-lpm.h
