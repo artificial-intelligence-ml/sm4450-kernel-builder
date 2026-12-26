@@ -1102,6 +1102,8 @@ class KernelBuilder:
                     f"KSU_EXPECTED_HASH2={self.cfg.ksu_expected_hash2}",
                     "KSU_SECOND_SIGNATURE_RELEASE=1",
                 ])
+            if self.opts.toolchain == "llvm-dev":
+                make_cmd.append("KALLSYMS_EXTRA_PASS=1")
 
             self.runner.log(f"[*] Building with -j{jobs} ({cores} cores, RAM={total_ram_gb():.1f}GB, TMPDIR={tmp_dir})...")
             monitor = TelemetryMonitor(self.telemetry_file)
