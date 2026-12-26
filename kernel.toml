@@ -31,13 +31,8 @@ finasu_susfs_abi = true
 strip_gki_protected_exports = true
 
 [tuning]
-cmdline_extra = [
-  "kfence.sample_interval=0",
-  "workqueue.power_efficient=1",
-  "page_owner=off",
-]
+cmdline_extra = []
 enable_configs = [
-  "WQ_POWER_EFFICIENT_DEFAULT",
   "TCP_CONG_ADVANCED",
   "TCP_CONG_BBR",
   "DEFAULT_BBR",
@@ -47,44 +42,11 @@ enable_configs = [
 ]
 disable_configs = [
   "RCU_TRACE",
-  "RCU_LAZY_DEFAULT_OFF",
   "DEFAULT_CUBIC",
   "DEFAULT_RENO",
-  "INPUT_JOYSTICK",
-  "JOYSTICK_XPAD",
-  "JOYSTICK_XPAD_FF",
-  "JOYSTICK_XPAD_LEDS",
-  "HID_PLAYSTATION",
-  "PLAYSTATION_FF",
-  "HID_NINTENDO",
-  "NINTENDO_FF",
-  "HID_SONY",
-  "SONY_FF",
-  "HID_STEAM",
-  "HID_WIIMOTE",
-  "HID_ROCCAT",
-  "KUNIT",
-  "KUNIT_DEBUGFS",
-  "KUNIT_TEST",
-  "KUNIT_EXAMPLE_TEST",
-  "TIME_KUNIT_TEST",
-  "EXT4_KUNIT_TESTS",
-  "FAT_KUNIT_TEST",
-  "INPUT_KUNIT_TEST",
-  "HID_KUNIT_TEST",
-  "CLK_KUNIT_TEST",
-  "CLK_GATE_KUNIT_TEST",
-  "IIO_FORMAT_KUNIT_TEST",
-  "RTC_LIB_KUNIT_TEST",
-  "REGMAP_KUNIT",
-  "SND_SOC_TOPOLOGY_KUNIT_TEST",
-  "SND_SOC_UTILS_KUNIT_TEST",
-  "ANDROID_WRAPFD_KUNIT_TEST",
-  "NETDEV_ADDR_LIST_TEST",
 ]
 required_configs = [
   "CONFIG_TCP_CONG_BBR=y",
   "CONFIG_NET_SCH_FQ=y",
   'CONFIG_DEFAULT_TCP_CONG="bbr"',
-  "CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y",
 ]
