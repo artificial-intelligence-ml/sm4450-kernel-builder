@@ -963,7 +963,7 @@ class KernelBuilder:
             self.runner.env.update({
                 "CC": "clang",
                 "CXX": "clang++",
-                "KCFLAGS": "-w",
+                "KCFLAGS": "-Wno-error",
                 "HOSTCFLAGS": "-Wno-error -Wno-incompatible-pointer-types-discards-qualifiers",
                 "KBUILD_BUILD_USER": self.cfg.build_user,
                 "KBUILD_BUILD_HOST": self.cfg.build_host,
