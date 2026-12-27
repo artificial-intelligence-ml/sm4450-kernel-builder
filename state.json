@@ -1,11 +1,11 @@
 {
-  "last_trigger_reason": "Trigger kernel-build.yml (nomount)",
+  "last_trigger_reason": "Trigger kernel-build.yml (finasu)",
   "sources": {
     "finasu": {
       "branch": "dev",
       "path": "kernel",
       "repo": "https://github.com/LyraVoid/FinaSU.git",
-      "sha": "708bf72d7864dbcb3c20ff79f09b756e5ce587eb"
+      "sha": "1da3052fbf4020d8887cd405555512fb7f7e42b6"
     },
     "kernel": {
       "branch": "17",
@@ -24,5 +24,5 @@
       "sha": "a4f4189d7841db16fd25264a8909d2c6ce64c972"
     }
   },
-  "updated_at": "2026-12-27T04:21:32.772131+00:00"
+  "updated_at": "2026-12-27T17:47:50.871569+00:00"
 }
