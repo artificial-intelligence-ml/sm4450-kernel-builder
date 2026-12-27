@@ -1,14 +1,17 @@
 --- a/fs/proc/cmdline.c
 +++ b/fs/proc/cmdline.c
-@@ -3,21 +3,74 @@
+@@ -3,21 +3,82 @@
  #include <linux/init.h>
  #include <linux/proc_fs.h>
  #include <linux/seq_file.h>
++#include <linux/cred.h>
 +#include <linux/slab.h>
 +#include <linux/string.h>
++#include <linux/uidgid.h>
++#include <linux/user_namespace.h>
  #include "internal.h"
  
-+static char *new_command_line;
++static char *spoofed_command_line;
 +
 +static void __init patch_cmdline_flag(char *cmd, size_t max_len,
 +				      const char *flag, const char *val)
@@ -46,7 +49,12 @@
  static int cmdline_proc_show(struct seq_file *m, void *v)
  {
 -	seq_puts(m, saved_command_line);
-+	seq_puts(m, new_command_line ? new_command_line : saved_command_line);
++	if (uid_valid(current_uid()) &&
++	    from_kuid(&init_user_ns, current_uid()) >= 10000 &&
++	    spoofed_command_line)
++		seq_puts(m, spoofed_command_line);
++	else
++		seq_puts(m, saved_command_line);
  	seq_putc(m, '\n');
  	return 0;
  }
@@ -56,30 +64,51 @@
  	struct proc_dir_entry *pde;
 +	size_t max_len = saved_command_line_len + 128;
 +
-+	new_command_line = kmalloc(max_len, GFP_KERNEL);
-+	if (new_command_line) {
-+		strscpy(new_command_line, saved_command_line, max_len);
-+		patch_cmdline_flag(new_command_line, max_len,
++	spoofed_command_line = kmalloc(max_len, GFP_KERNEL);
++	if (spoofed_command_line) {
++		strscpy(spoofed_command_line, saved_command_line, max_len);
++		patch_cmdline_flag(spoofed_command_line, max_len,
 +				   "androidboot.verifiedbootstate=", "green");
-+		patch_cmdline_flag(new_command_line, max_len,
++		patch_cmdline_flag(spoofed_command_line, max_len,
 +				   "androidboot.flash.locked=", "1");
-+		patch_cmdline_flag(new_command_line, max_len,
++		patch_cmdline_flag(spoofed_command_line, max_len,
 +				   "androidboot.vbmeta.device_state=", "locked");
-+		patch_cmdline_flag(new_command_line, max_len,
++		patch_cmdline_flag(spoofed_command_line, max_len,
 +				   "androidboot.veritymode=", "enforcing");
-+		patch_cmdline_flag(new_command_line, max_len,
++		patch_cmdline_flag(spoofed_command_line, max_len,
 +				   "androidboot.warranty_bit=", "0");
 +	}
  
  	pde = proc_create_single("cmdline", 0, NULL, cmdline_proc_show);
  	pde_make_permanent(pde);
--	pde->size = saved_command_line_len + 1;
-+	pde->size = (new_command_line ? strlen(new_command_line) : saved_command_line_len) + 1;
+ 	pde->size = saved_command_line_len + 1;
  	return 0;
  }
 --- a/fs/proc/bootconfig.c
 +++ b/fs/proc/bootconfig.c
-@@ -21,6 +21,21 @@
+@@ -5,4 +5,10 @@
+ #include <linux/fs.h>
++#include <linux/cred.h>
++#include <linux/string.h>
++#include <linux/uidgid.h>
++#include <linux/user_namespace.h>
++
++static char *spoofed_boot_config;
+ #include <linux/init.h>
+ #include <linux/printk.h>
+ #include <linux/proc_fs.h>
+@@ -17,13 +23,32 @@
+-	if (saved_boot_config)
+-		seq_puts(m, saved_boot_config);
++	if (uid_valid(current_uid()) &&
++	    from_kuid(&init_user_ns, current_uid()) >= 10000 &&
++	    spoofed_boot_config)
++		seq_puts(m, spoofed_boot_config);
++	else if (saved_boot_config)
++		seq_puts(m, saved_boot_config);
+ 	return 0;
+ }
+ 
  /* Rest size of buffer */
  #define rest(dst, end) ((end) > (dst) ? (end) - (dst) : 0)
  
@@ -99,14 +128,17 @@
 +}
 +
  /* Return the needed total length if @size is 0 */
- static int __init copy_xbc_key_value_list(char *dst, size_t size)
+-static int __init copy_xbc_key_value_list(char *dst, size_t size)
++static int __init copy_xbc_key_value_list(char *dst, size_t size, bool spoof)
  {
-@@ -46,12 +61,14 @@
+ 	struct xbc_node *leaf, *vnode;
+ 	char *key, *end = dst + size;
+@@ -45,12 +70,14 @@
  		vnode = xbc_node_get_child(leaf);
  		if (vnode) {
  			xbc_array_for_each_value(vnode, val) {
 -				if (strchr(val, '"'))
-+				const char *sval = spoof_bootconfig_val(key, val);
++				const char *sval = spoof ? spoof_bootconfig_val(key, val) : val;
 +
 +				if (strchr(sval, '"'))
  					q = '\'';
@@ -118,3 +150,38 @@
  				if (ret < 0)
  					goto out;
  				dst += ret;
+@@ -68,21 +95,32 @@
+ static int __init proc_boot_config_init(void)
+ {
+ 	int len;
++	int slen;
+ 
+-	len = copy_xbc_key_value_list(NULL, 0);
++	len = copy_xbc_key_value_list(NULL, 0, false);
+ 	if (len < 0)
+ 		return len;
+ 
+ 	if (len > 0) {
+ 		saved_boot_config = kzalloc(len + 1, GFP_KERNEL);
+ 		if (!saved_boot_config)
+ 			return -ENOMEM;
+ 
+-		len = copy_xbc_key_value_list(saved_boot_config, len + 1);
++		len = copy_xbc_key_value_list(saved_boot_config, len + 1, false);
+ 		if (len < 0) {
+ 			kfree(saved_boot_config);
+ 			return len;
+ 		}
++
++		slen = copy_xbc_key_value_list(NULL, 0, true);
++		if (slen > 0) {
++			spoofed_boot_config = kzalloc(slen + 1, GFP_KERNEL);
++			if (spoofed_boot_config &&
++			    copy_xbc_key_value_list(spoofed_boot_config, slen + 1, true) < 0) {
++				kfree(spoofed_boot_config);
++				spoofed_boot_config = NULL;
++			}
++		}
+ 	}
+ 
+ 	proc_create_single("bootconfig", 0, NULL, boot_config_proc_show);
