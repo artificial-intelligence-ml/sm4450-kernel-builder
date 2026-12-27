@@ -1046,7 +1046,8 @@ class KernelBuilder:
 
     def optimize_swap_and_memory(self) -> None:
         with self.runner.group("Optimize Runner Memory, ZRAM & Swap"):
-            subprocess.run(["sudo", "systemctl", "stop", "systemd-oomd"], check=False)
+            if subprocess.run(["systemctl", "is-active", "--quiet", "systemd-oomd"], check=False).returncode == 0:
+                subprocess.run(["sudo", "systemctl", "stop", "systemd-oomd"], check=False)
             pgrep = subprocess.run(["pgrep", "-f", r"Runner\.(Listener|Worker)"], capture_output=True, text=True)
             for pid in pgrep.stdout.split():
                 subprocess.run(

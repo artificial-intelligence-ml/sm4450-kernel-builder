@@ -1,0 +1,31 @@
+--- a/kernel/sched/topology.c
++++ b/kernel/sched/topology.c
+@@ -1554,6 +1554,7 @@
+ 	struct sched_domain *sd = *per_cpu_ptr(sdd->sd, cpu);
+ 	int sd_id, sd_weight, sd_flags = 0;
+ 	struct cpumask *sd_span;
++	unsigned long now;
+ 
+ #ifdef CONFIG_NUMA
+ 	/*
+@@ -1570,6 +1571,7 @@
+ 			"wrong sd_flags in topology description\n"))
+ 		sd_flags &= TOPOLOGY_SD_FLAGS;
+ 
++	now = jiffies;
+ 	*sd = (struct sched_domain){
+ 		.min_interval		= sd_weight,
+ 		.max_interval		= 2*sd_weight,
+@@ -1591,10 +1593,10 @@
+ 					| sd_flags
+ 					,
+ 
+-		.last_balance		= jiffies,
++		.last_balance		= now,
+ 		.balance_interval	= sd_weight,
+ 		.max_newidle_lb_cost	= 0,
+-		.last_decay_max_lb_cost	= jiffies,
++		.last_decay_max_lb_cost	= now,
+ 		.child			= child,
+ #ifdef CONFIG_SCHED_DEBUG
+ 		.name			= tl->name,
