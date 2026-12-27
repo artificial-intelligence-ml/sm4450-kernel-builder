@@ -1,0 +1,11 @@
+--- a/arch/arm64/configs/vendor/parrot_perf.config
++++ b/arch/arm64/configs/vendor/parrot_perf.config
+@@ -356,7 +356,7 @@ CONFIG_PSTORE_BLK_KMSG_SIZE=256
+ CONFIG_PSTORE_BLK_MAX_REASON=2
+ CONFIG_PSTORE_BLK_PMSG_SIZE=64
+ CONFIG_PSTORE_BLK_CONSOLE_SIZE=512
+-# CONFIG_PSTORE_BLK_FTRACE_SIZE is not set
++CONFIG_PSTORE_BLK_FTRACE_SIZE=0
+ 
+ # Power-efficient workqueues and lazy RCU callbacks
+ CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
