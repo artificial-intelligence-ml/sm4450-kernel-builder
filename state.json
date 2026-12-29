@@ -1,5 +1,5 @@
 {
-  "last_trigger_reason": "Trigger kernel-build.yml (finasu, susfs)",
+  "last_trigger_reason": "Trigger kernel-build.yml (nomount)",
   "sources": {
     "finasu": {
       "branch": "dev",
@@ -16,7 +16,7 @@
       "branch": "dev",
       "path": "kernel/src",
       "repo": "https://github.com/maxsteeel/nomount.git",
-      "sha": "ad478afd5f2382742e1fa1a5deef206e0fa1367d"
+      "sha": "f78849855d46f20d03d23fbfffb36f29915d27a0"
     },
     "susfs": {
       "branch": "gki-android15-6.6-dev",
@@ -24,5 +24,5 @@
       "sha": "5f33c740b2d07d51e823f8c3b11ad9bcaa57166a"
     }
   },
-  "updated_at": "2026-12-28T21:58:29.644416+00:00"
+  "updated_at": "2026-12-29T05:56:41.080374+00:00"
 }
