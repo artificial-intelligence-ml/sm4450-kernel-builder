@@ -35,7 +35,6 @@ expected_hash2 = "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d4484
 
 [fixes]
 patches_dir = "patches"
-finasu_susfs_abi = true
 strip_gki_protected_exports = true
 
 [tuning]

@@ -917,7 +917,7 @@ class KernelBuilder:
                 self.state.susfs_version = m.group(1) if m else "unknown"
             self.runner.log(f"[+] SuSFS integrated (version: {self.state.susfs_version})")
 
-            self.fix_mgr.apply_susfs_fixes(kroot, finasu_dest)
+            self.fix_mgr.apply_susfs_fixes(kroot)
 
             nomount_dest = kroot / "fs" / "nomount"
             shutil.rmtree(nomount_dest, ignore_errors=True)
