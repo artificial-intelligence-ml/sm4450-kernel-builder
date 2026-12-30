@@ -88,35 +88,29 @@
  fs_initcall(proc_cmdline_init);
 --- a/fs/proc/bootconfig.c
 +++ b/fs/proc/bootconfig.c
-@@ -3,6 +3,10 @@
-  * /proc/bootconfig - Extra boot configuration
-  */
+@@ -5,4 +5,10 @@
  #include <linux/fs.h>
 +#include <linux/cred.h>
 +#include <linux/string.h>
 +#include <linux/uidgid.h>
 +#include <linux/user_namespace.h>
++
++static char *spoofed_boot_config;
  #include <linux/init.h>
  #include <linux/printk.h>
  #include <linux/proc_fs.h>
-@@ -11,10 +15,15 @@
- #include <linux/slab.h>
- 
- static char *saved_boot_config;
-+static char *spoofed_boot_config;
- 
- static int boot_config_proc_show(struct seq_file *m, void *v)
- {
+@@ -17,13 +23,32 @@
 -	if (saved_boot_config)
+-		seq_puts(m, saved_boot_config);
 +	if (uid_valid(current_uid()) &&
 +	    from_kuid(&init_user_ns, current_uid()) >= 10000 &&
 +	    spoofed_boot_config)
 +		seq_puts(m, spoofed_boot_config);
 +	else if (saved_boot_config)
- 		seq_puts(m, saved_boot_config);
++		seq_puts(m, saved_boot_config);
  	return 0;
  }
-@@ -22,8 +31,23 @@
+ 
  /* Rest size of buffer */
  #define rest(dst, end) ((end) > (dst) ? (end) - (dst) : 0)
  
@@ -141,7 +135,7 @@
  {
  	struct xbc_node *leaf, *vnode;
  	char *key, *end = dst + size;
-@@ -46,12 +70,14 @@
+@@ -45,12 +70,14 @@
  		vnode = xbc_node_get_child(leaf);
  		if (vnode) {
  			xbc_array_for_each_value(vnode, val) {
@@ -158,7 +152,7 @@
  				if (ret < 0)
  					goto out;
  				dst += ret;
-@@ -72,8 +98,9 @@
+@@ -68,21 +95,32 @@
  static int __init proc_boot_config_init(void)
  {
  	int len;
@@ -169,7 +163,8 @@
  	if (len < 0)
  		return len;
  
-@@ -82,11 +109,21 @@
+ 	if (len > 0) {
+ 		saved_boot_config = kzalloc(len + 1, GFP_KERNEL);
  		if (!saved_boot_config)
  			return -ENOMEM;
  
