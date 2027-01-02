@@ -1,5 +1,5 @@
 {
-  "last_trigger_reason": "Trigger kernel-build.yml (finasu)",
+  "last_trigger_reason": "Trigger kernel-build.yml (susfs)",
   "sources": {
     "finasu": {
       "branch": "dev",
@@ -21,8 +21,8 @@
     "susfs": {
       "branch": "gki-android15-6.6-dev",
       "repo": "https://gitlab.com/simonpunk/susfs4ksu",
-      "sha": "cdbc587a63f6b06acb58c0d921bc380a850a8fc6"
+      "sha": "0d54f0d72e616d4f3546fe810942360b94e77b18"
     }
   },
-  "updated_at": "2027-01-01T19:27:29.924629+00:00"
+  "updated_at": "2027-01-02T04:52:22.917238+00:00"
 }
